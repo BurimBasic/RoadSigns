@@ -134,7 +134,7 @@ final class RoadCache {
 
     void cleanStaging() {
         File[] temporary = directory().listFiles((dir, name) ->
-                name.startsWith(CURRENT) && name.endsWith(".db.pending"));
+                name.endsWith(".pending") && isTile(name.substring(0, name.length() - ".pending".length())));
         if (temporary != null) {
             for (File file : temporary) app.deleteDatabase(file.getName());
         }
