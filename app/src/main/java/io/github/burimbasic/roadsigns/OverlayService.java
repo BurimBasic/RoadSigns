@@ -21,6 +21,7 @@ public final class OverlayService extends Service implements LocationListener {
     private SharedPreferences prefs;
     private final Handler handler = new Handler();
     private WindowManager windows;
+    private SignArtwork artwork;
     private SignView view;
     private LocationManager gps;
     private SignStore store;
@@ -117,7 +118,7 @@ public final class OverlayService extends Service implements LocationListener {
         }
         if (demo) {
             try {
-                show(RoadRules.SAMPLE, true);
+                show(displaySigns(RoadRules.SAMPLE), true);
             } catch (RuntimeException e) {
                 signStatus("Android blocked the preview (" + e.getClass().getSimpleName() + ")", false);
             }
@@ -188,8 +189,13 @@ public final class OverlayService extends Service implements LocationListener {
             return;
         }
         try {
-            if (!demo) show(rules, false);
-            int count = Math.min(maxSigns(), rules.signCount());
+            List<String> signs = displaySigns(rules);
+            if (signs.isEmpty()) {
+                noSign("No matching sign illustrations for this road", driving);
+                return;
+            }
+            if (!demo) show(signs, false);
+            int count = signs.size();
             signStatus("Showing " + count + (count == 1 ? " sign" : " signs")
                     + (rules.speed > 0 ? " · " + rules.speed + " km/h" : ""), driving);
         } catch (RuntimeException e) {
@@ -216,8 +222,18 @@ public final class OverlayService extends Service implements LocationListener {
         return Math.max(1, Math.min(MAX_SIGN_SETTING, prefs.getInt(MAX_SIGNS, 3)));
     }
 
-    private void show(RoadRules rules, boolean demo) {
-        List<String> signs = rules.displayed(maxSigns());
+    private List<String> displaySigns(RoadRules rules) {
+        if (artwork == null) artwork = SignArtwork.load(this);
+        List<String> signs = new java.util.ArrayList<>();
+        java.util.Set<String> shown = new java.util.HashSet<>();
+        for (String sign : rules.ranked()) {
+            if (artwork.canDisplay(sign) && shown.add(artwork.visualId(sign))) signs.add(sign);
+            if (signs.size() >= maxSigns()) break;
+        }
+        return signs;
+    }
+
+    private void show(List<String> signs, boolean demo) {
         int count = signs.size();
         int size = SignView.clampSize(prefs.getInt("size", SignView.DEFAULT_SIZE_PX));
         android.graphics.Point screen = new android.graphics.Point();

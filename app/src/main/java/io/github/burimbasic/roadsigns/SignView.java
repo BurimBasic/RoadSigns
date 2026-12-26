@@ -23,12 +23,17 @@ final class SignView extends View {
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Typeface type = Typeface.create("sans-serif-condensed", Typeface.BOLD);
-    private final RectF car = new RectF();
+    private final RectF bounds = new RectF();
+    private final SignArtwork artwork;
     private java.util.List<String> signs = java.util.Collections.emptyList();
     private int size;
     private boolean preview;
 
-    SignView(Context context) { super(context); }
+    SignView(Context context) {
+        super(context);
+        artwork = SignArtwork.load(context);
+        paint.setFilterBitmap(true);
+    }
 
     void showSigns(java.util.List<String> signs, int size, boolean preview) {
         this.signs = signs;
@@ -59,58 +64,87 @@ final class SignView extends View {
 
     private void drawSign(Canvas canvas, String sign, float x, float r) {
         float y = size / 2f;
-        if (sign.startsWith("speed=")) {
-            String speed = sign.substring(6);
+        String legend = SignArtwork.numericLegend(sign);
+        String template = SignArtwork.template(sign);
+        if (!template.isEmpty()) {
+            drawArtwork(canvas, template, x, r);
+            drawVariableLegend(canvas, template, legend, x, y, r);
+            return;
+        }
+        if (legend != null) {
             ring(canvas, x, r);
-            drawText(canvas, speed, x, y, r * (speed.length() >= 3 ? .83f : 1.04f));
-        } else if (sign.equals("overtaking=") || sign.equals("RU:3.20")) {
-            ring(canvas, x, r);
-            drawCar(canvas, x - r * .29f, r, 0xffc51a20);
-            drawCar(canvas, x + r * .29f, r, 0xff161616);
-        } else if (sign.startsWith("weight=")) {
-            int tenths = Integer.parseInt(sign.substring(7));
-            String weight = (tenths % 10 == 0 ? Integer.toString(tenths / 10) : tenths / 10 + "." + tenths % 10) + " t";
-            ring(canvas, x, r);
-            drawText(canvas, weight, x, y, r * (weight.length() > 4 ? .52f : .69f));
-        } else if (RoadRules.isStop(sign)) {
-            polygon(canvas, x, y, r, 8, Math.PI / 8, Color.WHITE);
-            polygon(canvas, x, y, r * .91f, 8, Math.PI / 8, 0xffc51a20);
-            drawText(canvas, "STOP", x, y, r * .64f, Color.WHITE);
-        } else if (RoadRules.isYield(sign)) {
-            polygon(canvas, x, y - r * .16f, r, 3, Math.PI / 2, 0xffc51a20);
-            polygon(canvas, x, y - r * .16f, r * .68f, 3, Math.PI / 2, Color.WHITE);
-        } else {
-            // Use an explicit map label for codes without a verified pictogram.
-            paint.setColor(0xff263c49);
-            car.set(x - r, y - r * .64f, x + r, y + r * .64f);
-            canvas.drawRoundRect(car, r * .16f, r * .16f, paint);
-            drawText(canvas, "MAP SIGN", x, y - r * .25f, r * .30f, Color.WHITE);
-            String label = sign.replace('_', ' ');
             paint.setTypeface(type);
-            paint.setTextSize(r * .51f);
-            int length = paint.breakText(label, true, r * 1.78f, null);
-            if (length < label.length()) {
-                int second = paint.breakText(label.substring(length), true, r * 1.78f, null);
-                drawText(canvas, label.substring(0, length), x, y + r * .17f, r * .51f, Color.WHITE);
-                drawText(canvas, label.substring(length, length + second), x, y + r * .47f, r * .41f, Color.WHITE);
-            } else {
-                drawText(canvas, label, x, y + r * .26f, r * .51f, Color.WHITE);
-            }
+            paint.setTextSize(r);
+            float measured = paint.measureText(legend);
+            drawText(canvas, legend, x, y, measured > r * 1.36f ? r * r * 1.36f / measured : r);
+            return;
+        }
+        drawArtwork(canvas, SignArtwork.code(sign), x, r);
+    }
+
+    private void drawArtwork(Canvas canvas, String id, float x, float r) {
+        float y = size / 2f;
+        Bitmap bitmap = artwork.bitmap(id);
+        if (bitmap == null) return;
+        float scale = 2 * r / Math.max(bitmap.getWidth(), bitmap.getHeight());
+        float halfWidth = bitmap.getWidth() * scale / 2;
+        float halfHeight = bitmap.getHeight() * scale / 2;
+        bounds.set(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight);
+        canvas.drawBitmap(bitmap, null, bounds, paint);
+    }
+
+    private void drawVariableLegend(Canvas canvas, String id, String value, float x, float y, float r) {
+        switch (id) {
+            case "4.6":
+            case "4.7":
+            case "6.2":
+                Bitmap badge = artwork.bitmap(id);
+                if (badge == null) break;
+                paint.setColor(badge.getPixel(badge.getWidth() / 2, badge.getHeight() / 6));
+                canvas.drawRect(x - .53f * r, y - .48f * r, x + .53f * r, y + .48f * r, paint);
+                drawText(canvas, value, x, y, value.length() > 2 ? .54f * r : .88f * r, Color.WHITE);
+                if (id.equals("4.7")) {
+                    paint.setColor(0xffcd2026);
+                    paint.setStrokeWidth(.12f * r);
+                    canvas.drawLine(x - .66f * r, y + .66f * r, x + .66f * r, y - .66f * r, paint);
+                }
+                break;
+            case "3.12":
+                coverLegend(canvas, x, y, r, .50f, -.66f, -.06f);
+                drawText(canvas, value + " т", x, y - .35f * r, .53f * r);
+                break;
+            case "3.13":
+                coverLegend(canvas, x, y, r, .60f, -.55f, .52f);
+                drawText(canvas, value, x, y - .18f * r, .69f * r);
+                drawText(canvas, "м", x, y + .34f * r, .42f * r);
+                break;
+            case "3.14":
+                coverLegend(canvas, x, y, r, .53f, -.44f, .61f);
+                drawText(canvas, value, x, y - .12f * r, .65f * r);
+                drawText(canvas, "м", x, y + .43f * r, .42f * r);
+                break;
+            case "3.15":
+                coverLegend(canvas, x, y, r, .31f, .11f, .75f);
+                drawText(canvas, value, x, y + .32f * r, .37f * r);
+                drawText(canvas, "м", x, y + .60f * r, .29f * r);
+                break;
+            case "3.16":
+                coverLegend(canvas, x, y, r, .49f, -.66f, -.20f);
+                drawText(canvas, value + " м", x, y - .42f * r, .43f * r);
+                break;
+            default:
+                break;
         }
     }
 
-    private void polygon(Canvas canvas, float x, float y, float radius, int sides, double start, int color) {
-        Path path = new Path();
-        for (int i = 0; i < sides; i++) {
-            double angle = start + i * 2 * Math.PI / sides;
-            float px = x + radius * (float) Math.cos(angle);
-            float py = y + radius * (float) Math.sin(angle);
-            if (i == 0) path.moveTo(px, py);
-            else path.lineTo(px, py);
-        }
-        path.close();
-        paint.setColor(color);
-        canvas.drawPath(path, paint);
+    private void coverLegend(Canvas canvas, float x, float y, float r, float halfWidth, float top, float bottom) {
+        Path interior = new Path();
+        interior.addCircle(x, y, .79f * r, Path.Direction.CW);
+        int saved = canvas.save();
+        canvas.clipPath(interior);
+        paint.setColor(Color.WHITE);
+        canvas.drawRect(x - halfWidth * r, y + top * r, x + halfWidth * r, y + bottom * r, paint);
+        canvas.restoreToCount(saved);
     }
 
     private void ring(Canvas canvas, float x, float r) {
@@ -135,16 +169,4 @@ final class SignView extends View {
         canvas.drawText(text, x, y - (paint.ascent() + paint.descent()) / 2, paint);
     }
 
-    private void drawCar(Canvas canvas, float x, float r, int color) {
-        float y = size / 2f;
-        paint.setColor(color);
-        car.set(x - r * .17f, y - r * .37f, x + r * .17f, y + r * .19f);
-        canvas.drawRoundRect(car, r * .09f, r * .09f, paint);
-        car.set(x - r * .24f, y - r * .08f, x + r * .24f, y + r * .33f);
-        canvas.drawRoundRect(car, r * .06f, r * .06f, paint);
-        canvas.drawRect(x - r * .20f, y + r * .24f, x - r * .10f, y + r * .40f, paint);
-        canvas.drawRect(x + r * .10f, y + r * .24f, x + r * .20f, y + r * .40f, paint);
-        paint.setColor(Color.WHITE);
-        canvas.drawRect(x - r * .12f, y - r * .19f, x + r * .12f, y - r * .09f, paint);
-    }
 }

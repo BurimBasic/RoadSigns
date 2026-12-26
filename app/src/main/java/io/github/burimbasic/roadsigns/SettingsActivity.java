@@ -121,6 +121,7 @@ public final class SettingsActivity extends Activity {
         content = pages[1];
         card("Sign appearance");
         button("Preview on screen · 5 sec", true, v -> preview());
+        button("Road sign catalog", false, v -> chooseSignGroup());
         slider("Sign size", "size", SignView.MIN_SIZE_PX, SignView.MAX_SIZE_PX,
                 SignView.DEFAULT_SIZE_PX, 1, " px");
         slider("Maximum signs on screen", OverlayService.MAX_SIGNS, 1, OverlayService.MAX_SIGN_SETTING, 3, 1, "");
@@ -222,6 +223,38 @@ public final class SettingsActivity extends Activity {
         root.addView(box);
         return box;
     }
+    private void chooseSignGroup() {
+        String[] groups = {"Warning", "Priority", "Prohibitory", "Mandatory",
+                "Special regulations", "Information", "Service", "Supplementary plates"};
+        new AlertDialog.Builder(this).setTitle("Road sign catalog")
+                .setItems(groups, (dialog, group) -> showSignGroup(groups[group], group + 1))
+                .setNegativeButton("Close", null).show();
+    }
+
+    private void showSignGroup(String title, int group) {
+        SignArtwork artwork = SignArtwork.load(this);
+        java.util.List<String> ids = artwork.group(group);
+        GridView grid = new GridView(this);
+        grid.setNumColumns(GridView.AUTO_FIT);
+        grid.setColumnWidth(dp(88));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setAdapter(new BaseAdapter() {
+            @Override public int getCount() { return ids.size(); }
+            @Override public Object getItem(int position) { return ids.get(position); }
+            @Override public long getItemId(int position) { return position; }
+
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                ImageView image = recycled == null ? new ImageView(SettingsActivity.this) : (ImageView) recycled;
+                image.setLayoutParams(new AbsListView.LayoutParams(-1, dp(88)));
+                image.setPadding(dp(7), dp(7), dp(7), dp(7));
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                image.setImageBitmap(artwork.bitmap(ids.get(position)));
+                return image;
+            }
+        });
+        new AlertDialog.Builder(this).setTitle(title).setView(grid).setNegativeButton("Close", null).show();
+    }
+
     private void chooseCacheLimit() {
         int[] values = {64, 128, 256};
         int current = RoadCache.limitMiB(prefs);

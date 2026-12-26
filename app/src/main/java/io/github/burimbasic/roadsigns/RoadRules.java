@@ -7,7 +7,7 @@ import java.util.Map;
 
 final class RoadRules {
     static final RoadRules NONE = new RoadRules(0, false, 0);
-    static final RoadRules SAMPLE = new RoadRules(50, true, 100, mappedSigns("stop;give_way;hazard;city_limit;RU:3.11"));
+    static final RoadRules SAMPLE = new RoadRules(50, true, 100, mappedSigns("stop;give_way;RU:1.25;RU:3.1;RU:5.19.1"));
 
     final int speed;
     final boolean noOvertaking;
@@ -34,6 +34,11 @@ final class RoadRules {
     }
 
     List<String> displayed(int maximum) {
+        List<String> signs = ranked();
+        return signs.subList(0, Math.min(maximum, signs.size()));
+    }
+
+    List<String> ranked() {
         List<String> signs = new ArrayList<>(mapped);
         if (speed > 0) {
             signs.remove("RU:3.24[" + speed + "]");
@@ -42,7 +47,7 @@ final class RoadRules {
         if (noOvertaking && !signs.contains("RU:3.20")) signs.add("overtaking=");
         if (weightTenths > 0) signs.add("weight=" + weightTenths);
         Collections.sort(signs, (a, b) -> Integer.compare(priority(a), priority(b)));
-        return signs.subList(0, Math.min(maximum, signs.size()));
+        return signs;
     }
 
     private static int priority(String code) {
@@ -118,9 +123,9 @@ final class RoadRules {
         if (raw == null || raw.isEmpty()) return Collections.emptyList();
         List<String> signs = new ArrayList<>();
         String country = "";
-        for (String part : raw.split("[;,|]")) {
-            String id = part.trim();
-            if (!id.matches("[A-Za-z0-9_:.+\\[\\]-]{1,48}") || "yes".equals(id) || "no".equals(id)) continue;
+        for (String part : raw.split("[;,|](?![^\\[]*\\])")) {
+            String id = part.trim().replace(',', '.');
+            if (!id.matches("[A-Za-zА-Яа-яЁё0-9_:.+\\[\\]-]{1,48}") || "yes".equals(id) || "no".equals(id)) continue;
             if (id.matches("[A-Za-z]{2}:.+")) country = id.substring(0, 3);
             else if (!country.isEmpty() && Character.isDigit(id.charAt(0))) id = country + id;
             if (!signs.contains(id)) signs.add(id);
