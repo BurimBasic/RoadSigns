@@ -25,7 +25,7 @@ public final class SettingsActivity extends Activity {
         ScrollView scroll=new ScrollView(this);
         root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         int pad=16; root.setPadding(pad,pad,pad,pad); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText("RoadSigns"); title.setTextSize(26); root.addView(title);
+        TextView title=new TextView(this); title.setText(R.string.app_name); title.setTextSize(26); root.addView(title);
         status=new TextView(this); root.addView(status);
         toggle=button("Enable overlay",new View.OnClickListener(){ public void onClick(View v){toggle();}});
         autoArea = new CheckBox(this);
@@ -43,8 +43,9 @@ public final class SettingsActivity extends Activity {
         boot.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("boot",checked).apply()); root.addView(boot);
         TextView demo=new TextView(this); demo.setText("Preview (sample only)"); root.addView(demo);
         preview=new SignView(this); preview.showLimit(50);
-        root.addView(preview,new LinearLayout.LayoutParams(prefs.getInt("size",80),prefs.getInt("size",80)));
-        slider("Size (px)","size",36,110,80);
+        int previewSize = SignView.clampSize(prefs.getInt("size", SignView.DEFAULT_SIZE_PX));
+        root.addView(preview, new LinearLayout.LayoutParams(previewSize, previewSize));
+        slider("Size (px)", "size", SignView.MIN_SIZE_PX, SignView.MAX_SIZE_PX, SignView.DEFAULT_SIZE_PX);
         slider("Horizontal position (%)","x",0,100,100);
         slider("Vertical position (%)","y",0,100,0);
         importButton = button("Import point signs CSV", v -> pickCsv(2));
@@ -85,7 +86,7 @@ public final class SettingsActivity extends Activity {
     private void slider(String label,String key,int min,int max,int def) {
         TextView value=new TextView(this); root.addView(value);
         SeekBar s=new SeekBar(this); s.setMax(max-min);
-        int current=prefs.getInt(key,def);
+        int current=Math.max(min, Math.min(max, prefs.getInt(key, def)));
         s.setProgress(current-min);value.setText(label+": "+current);root.addView(s);
         s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar s){}

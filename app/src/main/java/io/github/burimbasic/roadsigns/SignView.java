@@ -4,6 +4,14 @@ import android.graphics.*;
 import android.view.View;
 
 final class SignView extends View {
+    static final int MIN_SIZE_PX = 36;
+    static final int MAX_SIZE_PX = 165;
+    static final int DEFAULT_SIZE_PX = 80;
+
+    static int clampSize(int size) {
+        return Math.max(MIN_SIZE_PX, Math.min(MAX_SIZE_PX, size));
+    }
+
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int limit;
     SignView(Context context) { super(context); }

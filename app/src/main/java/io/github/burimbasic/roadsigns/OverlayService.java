@@ -62,12 +62,12 @@ public final class OverlayService extends Service implements LocationListener {
         NotificationManager nm = (NotificationManager)getSystemService(NOTIFICATION_SERVICE);
         Notification.Builder b;
         if(Build.VERSION.SDK_INT>=26) {
-            nm.createNotificationChannel(new NotificationChannel("roadsigns","RoadSigns",NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel("roadsigns",getString(R.string.app_name),NotificationManager.IMPORTANCE_LOW));
             b=new Notification.Builder(this,"roadsigns");
         } else b=new Notification.Builder(this);
         Intent open=new Intent(this,SettingsActivity.class);
         PendingIntent p=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT>=23 ? PendingIntent.FLAG_IMMUTABLE : 0));
-        startForeground(1,b.setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("RoadSigns")
+        startForeground(1,b.setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle(getString(R.string.app_name))
             .setContentText("GPS overlay active").setContentIntent(p).setOngoing(true).build());
     }
     private void render() {
@@ -105,7 +105,7 @@ public final class OverlayService extends Service implements LocationListener {
     }
     private void show(int limit) {
         SharedPreferences p=getSharedPreferences(PREFS,0);
-        int size=Math.max(36,Math.min(110,p.getInt("size",80)));
+        int size=SignView.clampSize(p.getInt("size", SignView.DEFAULT_SIZE_PX));
         android.graphics.Point screen=new android.graphics.Point();
         windows.getDefaultDisplay().getSize(screen);
         if(view==null) {

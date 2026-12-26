@@ -190,7 +190,7 @@ final class OnlineRoads {
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(35000);
         connection.setRequestProperty("Accept-Encoding", "gzip");
-        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.4 (+https://github.com/BurimBasic/RoadSigns)");
+        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.5 (+https://github.com/BurimBasic/RoadSigns)");
         try {
             int code = connection.getResponseCode();
             if (code == 429 || code == 504 || code == 503) throw new HttpRetryException("Map server busy", code);

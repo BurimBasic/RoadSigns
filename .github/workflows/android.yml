@@ -29,7 +29,7 @@ jobs:
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTileTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTrustTest
           python3 -m unittest discover -s tests
-      - run: gradle --no-daemon :app:assembleDebug
+      - run: gradle --no-daemon :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: RoadSigns-debug
@@ -39,4 +39,10 @@ jobs:
         with:
           name: RoadSigns-apksigner
           path: ${{ env.ANDROID_HOME }}/build-tools/35.0.0/lib/apksigner.jar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: RoadSigns-unsigned-release
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error

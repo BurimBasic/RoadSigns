@@ -3,11 +3,11 @@ android {
     namespace 'io.github.burimbasic.roadsigns'
     compileSdk 35
     defaultConfig {
-        applicationId 'io.github.burimbasic.roadsigns'
+        applicationId 'io.github.burimbasic.roadsigns.standalone'
         minSdk 19
         targetSdk 28
-        versionCode 5
-        versionName '0.1.4-dev'
+        versionCode 6
+        versionName '0.1.5-dev'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
