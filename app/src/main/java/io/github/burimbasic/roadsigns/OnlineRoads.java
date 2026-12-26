@@ -42,7 +42,27 @@ final class OnlineRoads {
 
     void request(double lat, double lon) {
         MapTile tile = MapTile.at(lat, lon);
-        if (tile == null || app.getDatabasePath(tile.name).isFile()) return;
+        if (tile != null) request(tile);
+    }
+
+    boolean contains(String name) {
+        return app.getDatabasePath(name).isFile();
+    }
+
+    boolean retryDue(String name) {
+        synchronized (ACTIVE) {
+            Long retry = RETRY.get(name);
+            return retry == null || android.os.SystemClock.elapsedRealtime() >= retry;
+        }
+    }
+
+    boolean canPrefetch() {
+        android.os.StatFs disk = new android.os.StatFs(app.getFilesDir().getAbsolutePath());
+        return disk.getAvailableBytes() >= 128L * 1024 * 1024;
+    }
+
+    void request(MapTile tile) {
+        if (contains(tile.name)) return;
         ConnectivityManager manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
         NetworkInfo network = manager == null ? null : manager.getActiveNetworkInfo();
         if (network == null || !network.isConnected()) return;
@@ -126,11 +146,16 @@ final class OnlineRoads {
         File[] files = latest.getParentFile().listFiles((dir, name) ->
                 name.startsWith("auto-road-v1-") && name.endsWith(".db"));
         if (files == null || files.length <= CACHE_TILES) return;
+        android.content.SharedPreferences prefs = app.getSharedPreferences(OverlayService.PREFS, 0);
+        Set<String> keep = new HashSet<>(prefs.getStringSet("cover_active", Collections.emptySet()));
+        keep.addAll(prefs.getStringSet("cover_ready", Collections.emptySet()));
         Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-        int surplus = files.length - CACHE_TILES;
+        int surplus = 0;
+        for (File file : files) if (!keep.contains(file.getName())) surplus++;
+        surplus -= CACHE_TILES;
         for (File file : files) {
-            if (surplus == 0) break;
-            if (!file.equals(latest) && app.deleteDatabase(file.getName())) surplus--;
+            if (surplus <= 0) break;
+            if (!file.equals(latest) && !keep.contains(file.getName()) && app.deleteDatabase(file.getName())) surplus--;
         }
     }
 

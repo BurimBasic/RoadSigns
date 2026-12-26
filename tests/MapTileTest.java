@@ -16,6 +16,10 @@ public final class MapTileTest {
         check(tile.query().contains("out geom("));
         check(MapTile.at(30, 180).east == 180 && MapTile.at(30, -180).west == -180);
         check(MapTile.at(Double.NaN, 0) == null && MapTile.at(88, 0) == null);
+        java.util.Set<String> pack = MapTile.square(55.2, 37.2, 100);
+        check(pack.size() >= 400 && pack.size() <= 500 && pack.contains(tile.name));
+        check(MapTile.named(tile.name).query().equals(tile.query()));
+        check(MapTile.square(30, 179.99, 50).contains(MapTile.at(30, -179.99).name));
         Map<String, String> tags = new HashMap<>();
         tags.put("highway", "residential");
         tags.put("maxspeed", "50");
@@ -28,6 +32,6 @@ public final class MapTileTest {
         tags.put("maxspeed:conditional", "30 @ (wet)");
         limits = OsmLimits.forWay(tags);
         check(limits[0] == 0 && limits[1] == 0);
-        System.out.println("9 automatic-area assertions passed");
+        System.out.println("12 automatic-area assertions passed");
     }
 }

@@ -18,6 +18,7 @@ public final class OverlayService extends Service implements LocationListener {
     private SignStore store;
     private RoadStore roads;
     private OnlineRoads online;
+    private ParkedArea parkedArea;
     private WindowManager.LayoutParams layout;
     private Location lastFix;
     private final Runnable tick = new Runnable() {
@@ -38,6 +39,7 @@ public final class OverlayService extends Service implements LocationListener {
         store = new SignStore(this);
         roads = new RoadStore(this);
         online = new OnlineRoads(this);
+        parkedArea = new ParkedArea(getSharedPreferences(PREFS, 0), online);
         windows = (WindowManager)getSystemService(WINDOW_SERVICE);
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);
     }
@@ -74,8 +76,10 @@ public final class OverlayService extends Service implements LocationListener {
             hide(); stopSelf(); return;
         }
         Location l=lastFix;
-        if(l==null || !l.hasAccuracy()) { hide(); return; }
-        long age=(SystemClock.elapsedRealtimeNanos()-l.getElapsedRealtimeNanos())/1000000;
+        long age = l == null ? Long.MAX_VALUE :
+                (SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1000000;
+        if (prefs.getBoolean("auto_area", true)) parkedArea.poll(l, age);
+        if (l == null || !l.hasAccuracy()) { hide(); return; }
         if(age<0 || age>3000) { hide(); return; }
         try {
             boolean auto = prefs.getBoolean("auto_area", true);

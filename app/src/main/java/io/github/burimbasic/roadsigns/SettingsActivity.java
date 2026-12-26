@@ -16,8 +16,9 @@ public final class SettingsActivity extends Activity {
     private Button toggle, importButton, roadImportButton;
     private boolean importing;
     private CheckBox autoArea;
+    private TextView coverageStatus;
     private final SharedPreferences.OnSharedPreferenceChangeListener statusListener =
-            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key)) refresh(); };
+            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key) || ParkedArea.STATUS.equals(key)) refresh(); };
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs=getSharedPreferences(OverlayService.PREFS,0);
@@ -35,6 +36,9 @@ public final class SettingsActivity extends Activity {
             refresh();
         });
         root.addView(autoArea);
+        button("Prepare offline square", v -> chooseOfflineArea());
+        coverageStatus = new TextView(this);
+        root.addView(coverageStatus);
         CheckBox boot=new CheckBox(this); boot.setText("Start after boot"); boot.setChecked(prefs.getBoolean("boot",false));
         boot.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("boot",checked).apply()); root.addView(boot);
         TextView demo=new TextView(this); demo.setText("Preview (sample only)"); root.addView(demo);
@@ -49,6 +53,21 @@ public final class SettingsActivity extends Activity {
         note.setText("Automatic downloads send only the map area bounds to Overpass. OpenStreetMap road data: © OpenStreetMap contributors (ODbL). Always follow actual road signs.");
         root.addView(note); refresh();
     }
+    private void chooseOfflineArea() {
+        final int[] sizes = {5, 25, 50, 100};
+        final String[] labels = {"5 × 5 km", "25 × 25 km", "50 × 50 km", "100 × 100 km"};
+        new AlertDialog.Builder(this).setTitle("Prepare offline square")
+                .setItems(labels, (dialog, position) -> {
+                    if (importing) return;
+                    prefs.edit().putBoolean("auto_area", true).apply();
+                    ParkedArea.request(prefs, sizes[position]);
+                    if (!prefs.getBoolean("enabled", false)) toggle();
+                    refresh();
+                })
+                .setNeutralButton("Cancel download", (dialog, which) -> ParkedArea.cancel(prefs))
+                .setNegativeButton("Close", null).show();
+    }
+
     private void pickCsv(int requestCode) {
         if (importing) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -106,6 +125,7 @@ public final class SettingsActivity extends Activity {
         boolean auto = prefs.getBoolean("auto_area", true);
         if (autoArea.isChecked() != auto) autoArea.setChecked(auto);
         autoArea.setEnabled(!importing);
+        coverageStatus.setText(prefs.getString(ParkedArea.STATUS, ""));
         boolean roadMode = prefs.getBoolean("road_mode", false);
         int count = prefs.getInt(roadMode ? "road_count" : "count", 0);
         if (status != null) status.setText(importing ? "Importing…" :
