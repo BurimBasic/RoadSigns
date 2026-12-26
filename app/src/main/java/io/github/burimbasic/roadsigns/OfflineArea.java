@@ -55,16 +55,23 @@ final class OfflineArea {
         }
         String next = null;
         int done = 0;
+        long stored = 0;
         for (String tile : active) {
-            if (roads.containsCurrentData(tile)) done++;
-            else if (roads.retryDue(tile) && (next == null || tile.compareTo(next) < 0)) next = tile;
+            long bytes = roads.storedBytes(tile);
+            if (bytes > 0) {
+                done++;
+                stored += bytes;
+            } else if (roads.retryDue(tile) && (next == null || tile.compareTo(next) < 0)) {
+                next = tile;
+            }
         }
+        String progress = done + " / " + active.size() + " cells · " + RoadCache.formatBytes(stored);
         if (done == active.size()) {
             prefs.edit().putStringSet(READY, new HashSet<>(active)).remove(ACTIVE)
-                    .putString(STATUS, "Offline area ready (" + done + " cells)").apply();
+                    .putString(STATUS, "Offline area ready · " + progress).apply();
             return;
         }
-        status("Offline area: " + done + " / " + active.size() + " cells");
+        status("Offline area · " + progress);
         if (next != null) roads.request(MapTile.named(next));
     }
 

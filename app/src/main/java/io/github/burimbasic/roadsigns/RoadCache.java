@@ -116,7 +116,7 @@ final class RoadCache {
         int limit = limitMiB(prefs);
         String status = formatBytes(used) + " / " + limit + " MiB · " + files.length
                 + (files.length == 1 ? " cached cell" : " cached cells");
-        if (used > limit * MIB) status += "\nSaved areas are using more than the cache limit";
+        if (used > limit * MIB) status += "\nCache is above the limit";
         if (!status.equals(prefs.getString(STATUS, ""))) prefs.edit().putString(STATUS, status).apply();
     }
 

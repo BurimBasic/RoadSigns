@@ -60,6 +60,10 @@ final class OnlineRoads {
         return app.getDatabasePath(RoadCache.currentName(name)).isFile();
     }
 
+    long storedBytes(String name) {
+        return app.getDatabasePath(RoadCache.currentName(name)).length();
+    }
+
     boolean retryDue(String name) {
         synchronized (ACTIVE) {
             Long retry = RETRY.get(name);
