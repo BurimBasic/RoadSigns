@@ -4,12 +4,17 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.util.Xml;
+import android.util.Log;
 import org.xmlpull.v1.XmlPullParser;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
 import java.io.*;
 import java.net.*;
 import java.util.*;
@@ -107,7 +112,7 @@ final class OnlineRoads {
             retry = 600000;
             state("Map server busy; will retry");
         } catch (javax.net.ssl.SSLException e) {
-            state("Secure map connection failed");
+            state(describeTlsFailure(e));
         } catch (Exception e) {
             state("Area download failed; will retry");
         } finally {
@@ -129,19 +134,38 @@ final class OnlineRoads {
         }
     }
 
-    private static void download(MapTile tile, File csv) throws Exception {
+    private static String describeTlsFailure(javax.net.ssl.SSLException error) {
+        StringBuilder types = new StringBuilder();
+        boolean certificate = false;
+        boolean validity = false;
+        for (Throwable cause = error; cause != null && types.length() < 180; cause = cause.getCause()) {
+            if (types.length() > 0) types.append(" > ");
+            types.append(cause.getClass().getSimpleName());
+            certificate |= cause instanceof CertificateException || cause instanceof java.security.cert.CertPathValidatorException;
+            validity |= cause instanceof CertificateExpiredException || cause instanceof CertificateNotYetValidException;
+        }
+        Log.w("RoadSigns", "Map TLS failure: " + types);
+        if (validity) return "Map certificate date invalid; check device clock";
+        if (certificate) return "Map certificate could not be verified";
+        return "Secure map connection failed (TLS)";
+    }
+
+    private void download(MapTile tile, File csv) throws Exception {
         String url = ENDPOINT + "?data=" + URLEncoder.encode(tile.query(), "UTF-8");
         HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
         if (android.os.Build.VERSION.SDK_INT < 21) {
             SSLContext tls = SSLContext.getInstance("TLSv1.2");
-            tls.init(null, null, null);
+            try (InputStream x1 = app.getResources().openRawResource(R.raw.isrg_root_x1);
+                 InputStream x2 = app.getResources().openRawResource(R.raw.isrg_root_x2)) {
+                tls.init(null, new TrustManager[]{MapTrust.create(x1, x2)}, null);
+            }
             connection.setSSLSocketFactory(new KitKatTls(tls.getSocketFactory()));
         }
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(35000);
         connection.setRequestProperty("Accept-Encoding", "gzip");
-        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.1 (+https://github.com/BurimBasic/RoadSigns)");
+        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.2 (+https://github.com/BurimBasic/RoadSigns)");
         try {
             int code = connection.getResponseCode();
             if (code == 429 || code == 504 || code == 503) throw new HttpRetryException("Map server busy", code);
