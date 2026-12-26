@@ -33,7 +33,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: RoadSigns-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
@@ -44,5 +44,5 @@ jobs:
         if: github.event_name == 'push'
         with:
           name: RoadSigns-unsigned-release
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          path: app/build/outputs/apk/release/app-armeabi-v7a-release-unsigned.apk
           if-no-files-found: error

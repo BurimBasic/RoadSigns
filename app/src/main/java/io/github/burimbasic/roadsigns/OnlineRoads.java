@@ -6,6 +6,7 @@ import android.net.NetworkInfo;
 import android.util.Xml;
 import android.util.Log;
 import org.xmlpull.v1.XmlPullParser;
+import org.conscrypt.Conscrypt;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -179,18 +180,25 @@ final class OnlineRoads {
         String url = ENDPOINT + "?data=" + URLEncoder.encode(tile.query(), "UTF-8");
         HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
         if (android.os.Build.VERSION.SDK_INT < 21) {
-            SSLContext tls = SSLContext.getInstance("TLSv1.2");
+            SSLContext tls;
+            boolean bundled = Conscrypt.isAvailable();
+            if (bundled) {
+                tls = SSLContext.getInstance("TLS", Conscrypt.newProvider());
+            } else {
+                tls = SSLContext.getInstance("TLSv1.2");
+                Log.w("RoadSigns", "Bundled map TLS provider unavailable; using platform TLS");
+            }
             try (InputStream x1 = app.getResources().openRawResource(R.raw.isrg_root_x1);
                  InputStream x2 = app.getResources().openRawResource(R.raw.isrg_root_x2)) {
                 tls.init(null, new TrustManager[]{MapTrust.create(x1, x2)}, null);
             }
-            connection.setSSLSocketFactory(new KitKatTls(tls.getSocketFactory()));
+            connection.setSSLSocketFactory(bundled ? tls.getSocketFactory() : new KitKatTls(tls.getSocketFactory()));
         }
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(35000);
         connection.setRequestProperty("Accept-Encoding", "gzip");
-        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.5 (+https://github.com/BurimBasic/RoadSigns)");
+        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.6 (+https://github.com/BurimBasic/RoadSigns)");
         try {
             int code = connection.getResponseCode();
             if (code == 429 || code == 504 || code == 503) throw new HttpRetryException("Map server busy", code);
