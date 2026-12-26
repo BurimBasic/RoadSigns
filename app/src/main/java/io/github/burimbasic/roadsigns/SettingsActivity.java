@@ -123,6 +123,7 @@ public final class SettingsActivity extends Activity {
         button("Preview on screen · 5 sec", true, v -> preview());
         slider("Sign size", "size", SignView.MIN_SIZE_PX, SignView.MAX_SIZE_PX,
                 SignView.DEFAULT_SIZE_PX, 1, " px");
+        slider("Maximum signs on screen", OverlayService.MAX_SIGNS, 1, OverlayService.MAX_SIGN_SETTING, 3, 1, "");
         slider("Horizontal position", "x", 0, 100, 100, 1, "%");
         slider("Vertical position", "y", 0, 100, 0, 1, "%");
         card("GPS accuracy");

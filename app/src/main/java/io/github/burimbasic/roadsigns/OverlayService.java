@@ -13,6 +13,8 @@ public final class OverlayService extends Service implements LocationListener {
     static final String PREFS = "roadsigns";
     static final String ACTION_PREVIEW = "io.github.burimbasic.roadsigns.PREVIEW";
     static final String GPS_STATUS = "gps_status";
+    static final String MAX_SIGNS = "max_signs";
+    static final int MAX_SIGN_SETTING = 8;
     static final String GPS_THRESHOLD = "gps_threshold";
     static final String SIGN_STATUS = "sign_status";
     static final String DRIVE_STATUS = "last_drive_status";
@@ -187,7 +189,7 @@ public final class OverlayService extends Service implements LocationListener {
         }
         try {
             if (!demo) show(rules, false);
-            int count = rules.signCount();
+            int count = Math.min(maxSigns(), rules.signCount());
             signStatus("Showing " + count + (count == 1 ? " sign" : " signs")
                     + (rules.speed > 0 ? " · " + rules.speed + " km/h" : ""), driving);
         } catch (RuntimeException e) {
@@ -210,8 +212,13 @@ public final class OverlayService extends Service implements LocationListener {
         edit.apply();
     }
 
+    private int maxSigns() {
+        return Math.max(1, Math.min(MAX_SIGN_SETTING, prefs.getInt(MAX_SIGNS, 3)));
+    }
+
     private void show(RoadRules rules, boolean demo) {
-        int count = rules.signCount();
+        List<String> signs = rules.displayed(maxSigns());
+        int count = signs.size();
         int size = SignView.clampSize(prefs.getInt("size", SignView.DEFAULT_SIZE_PX));
         android.graphics.Point screen = new android.graphics.Point();
         windows.getDefaultDisplay().getSize(screen);
@@ -233,7 +240,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.gravity = Gravity.TOP | Gravity.LEFT;
             layout.x = x;
             layout.y = y;
-            next.showSigns(rules, size, demo);
+            next.showSigns(signs, size, demo);
             windows.addView(next, layout);
             view = next;
             return;
@@ -245,7 +252,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.y = y;
             windows.updateViewLayout(view, layout);
         }
-        view.showSigns(rules, size, demo);
+        view.showSigns(signs, size, demo);
     }
     private void hide() {
         if(view!=null) {

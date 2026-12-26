@@ -24,14 +24,14 @@ final class SignView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Typeface type = Typeface.create("sans-serif-condensed", Typeface.BOLD);
     private final RectF car = new RectF();
-    private RoadRules rules = RoadRules.NONE;
+    private java.util.List<String> signs = java.util.Collections.emptyList();
     private int size;
     private boolean preview;
 
     SignView(Context context) { super(context); }
 
-    void showSigns(RoadRules rules, int size, boolean preview) {
-        this.rules = rules;
+    void showSigns(java.util.List<String> signs, int size, boolean preview) {
+        this.signs = signs;
         this.size = size;
         this.preview = preview;
         invalidate();
@@ -42,24 +42,9 @@ final class SignView extends View {
         float radius = size / 2f - 1;
         if (radius <= 0) return;
         float center = size / 2f;
-        if (rules.speed > 0) {
-            ring(canvas, center, radius);
-            drawText(canvas, Integer.toString(rules.speed), center, size / 2f,
-                    radius * (rules.speed >= 100 ? .83f : 1.04f));
+        for (String sign : signs) {
+            drawSign(canvas, sign, center, radius);
             center += size + gap(size);
-        }
-        if (rules.noOvertaking) {
-            ring(canvas, center, radius);
-            drawCar(canvas, center - radius * .29f, radius, 0xffc51a20);
-            drawCar(canvas, center + radius * .29f, radius, 0xff161616);
-            center += size + gap(size);
-        }
-        if (rules.weightTenths > 0) {
-            ring(canvas, center, radius);
-            int whole = rules.weightTenths / 10;
-            int decimal = rules.weightTenths % 10;
-            String weight = (decimal == 0 ? Integer.toString(whole) : whole + "." + decimal) + " t";
-            drawText(canvas, weight, center, size / 2f, radius * (weight.length() > 4 ? .52f : .69f));
         }
         if (preview) {
             paint.setColor(0xfff5dd9f);
@@ -70,6 +55,62 @@ final class SignView extends View {
                     mid + labelWidth / 2, size, paint);
             drawText(canvas, "TEST", mid, size - labelHeight / 2, labelHeight * .82f);
         }
+    }
+
+    private void drawSign(Canvas canvas, String sign, float x, float r) {
+        float y = size / 2f;
+        if (sign.startsWith("speed=")) {
+            String speed = sign.substring(6);
+            ring(canvas, x, r);
+            drawText(canvas, speed, x, y, r * (speed.length() >= 3 ? .83f : 1.04f));
+        } else if (sign.equals("overtaking=") || sign.equals("RU:3.20")) {
+            ring(canvas, x, r);
+            drawCar(canvas, x - r * .29f, r, 0xffc51a20);
+            drawCar(canvas, x + r * .29f, r, 0xff161616);
+        } else if (sign.startsWith("weight=")) {
+            int tenths = Integer.parseInt(sign.substring(7));
+            String weight = (tenths % 10 == 0 ? Integer.toString(tenths / 10) : tenths / 10 + "." + tenths % 10) + " t";
+            ring(canvas, x, r);
+            drawText(canvas, weight, x, y, r * (weight.length() > 4 ? .52f : .69f));
+        } else if (RoadRules.isStop(sign)) {
+            polygon(canvas, x, y, r, 8, Math.PI / 8, Color.WHITE);
+            polygon(canvas, x, y, r * .91f, 8, Math.PI / 8, 0xffc51a20);
+            drawText(canvas, "STOP", x, y, r * .64f, Color.WHITE);
+        } else if (RoadRules.isYield(sign)) {
+            polygon(canvas, x, y - r * .16f, r, 3, Math.PI / 2, 0xffc51a20);
+            polygon(canvas, x, y - r * .16f, r * .68f, 3, Math.PI / 2, Color.WHITE);
+        } else {
+            // Use an explicit map label for codes without a verified pictogram.
+            paint.setColor(0xff263c49);
+            car.set(x - r, y - r * .64f, x + r, y + r * .64f);
+            canvas.drawRoundRect(car, r * .16f, r * .16f, paint);
+            drawText(canvas, "MAP SIGN", x, y - r * .25f, r * .30f, Color.WHITE);
+            String label = sign.replace('_', ' ');
+            paint.setTypeface(type);
+            paint.setTextSize(r * .51f);
+            int length = paint.breakText(label, true, r * 1.78f, null);
+            if (length < label.length()) {
+                int second = paint.breakText(label.substring(length), true, r * 1.78f, null);
+                drawText(canvas, label.substring(0, length), x, y + r * .17f, r * .51f, Color.WHITE);
+                drawText(canvas, label.substring(length, length + second), x, y + r * .47f, r * .41f, Color.WHITE);
+            } else {
+                drawText(canvas, label, x, y + r * .26f, r * .51f, Color.WHITE);
+            }
+        }
+    }
+
+    private void polygon(Canvas canvas, float x, float y, float radius, int sides, double start, int color) {
+        Path path = new Path();
+        for (int i = 0; i < sides; i++) {
+            double angle = start + i * 2 * Math.PI / sides;
+            float px = x + radius * (float) Math.cos(angle);
+            float py = y + radius * (float) Math.sin(angle);
+            if (i == 0) path.moveTo(px, py);
+            else path.lineTo(px, py);
+        }
+        path.close();
+        paint.setColor(color);
+        canvas.drawPath(path, paint);
     }
 
     private void ring(Canvas canvas, float x, float r) {
@@ -83,7 +124,11 @@ final class SignView extends View {
     }
 
     private void drawText(Canvas canvas, String text, float x, float y, float textSize) {
-        paint.setColor(0xff161616);
+        drawText(canvas, text, x, y, textSize, 0xff161616);
+    }
+
+    private void drawText(Canvas canvas, String text, float x, float y, float textSize, int color) {
+        paint.setColor(color);
         paint.setTypeface(type);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTextSize(textSize);

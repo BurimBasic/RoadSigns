@@ -1,27 +1,66 @@
 package io.github.burimbasic.roadsigns;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 final class RoadRules {
     static final RoadRules NONE = new RoadRules(0, false, 0);
-    static final RoadRules SAMPLE = new RoadRules(50, true, 100);
+    static final RoadRules SAMPLE = new RoadRules(50, true, 100, mappedSigns("stop;give_way;hazard;city_limit;RU:3.11"));
 
     final int speed;
     final boolean noOvertaking;
     final int weightTenths;
+    final List<String> mapped;
 
     RoadRules(int speed, boolean noOvertaking, int weightTenths) {
+        this(speed, noOvertaking, weightTenths, Collections.emptyList());
+    }
+
+    RoadRules(int speed, boolean noOvertaking, int weightTenths, List<String> mapped) {
         this.speed = speed;
         this.noOvertaking = noOvertaking;
         this.weightTenths = weightTenths;
+        this.mapped = mapped;
     }
 
     boolean hasSigns() {
-        return speed > 0 || noOvertaking || weightTenths > 0;
+        return signCount() > 0;
     }
 
     int signCount() {
-        return (speed > 0 ? 1 : 0) + (noOvertaking ? 1 : 0) + (weightTenths > 0 ? 1 : 0);
+        return (speed > 0 ? 1 : 0) + (noOvertaking ? 1 : 0) + (weightTenths > 0 ? 1 : 0) + mapped.size();
+    }
+
+    List<String> displayed(int maximum) {
+        List<String> signs = new ArrayList<>(mapped);
+        if (speed > 0) {
+            signs.remove("RU:3.24[" + speed + "]");
+            signs.add("speed=" + speed);
+        }
+        if (noOvertaking && !signs.contains("RU:3.20")) signs.add("overtaking=");
+        if (weightTenths > 0) signs.add("weight=" + weightTenths);
+        Collections.sort(signs, (a, b) -> Integer.compare(priority(a), priority(b)));
+        return signs.subList(0, Math.min(maximum, signs.size()));
+    }
+
+    private static int priority(String code) {
+        if (isStop(code)) return 0;
+        if (isYield(code)) return 1;
+        if (code.startsWith("speed=")) return 2;
+        if (code.startsWith("RU:3.") || code.startsWith("RU:4.") || code.startsWith("weight=") || code.startsWith("overtaking=")) return 3;
+        if (code.startsWith("RU:1.") || code.contains("ahead") || code.equals("hazard")) return 4;
+        return 5;
+    }
+
+    static boolean isStop(String code) {
+        return "stop".equals(code) || "RU:2.5".equals(code) || "FI:B6".equals(code) || "DE:206".equals(code);
+    }
+
+    static boolean isYield(String code) {
+        return "give_way".equals(code) || "yield".equals(code) || "RU:2.4".equals(code)
+                || "FI:B5".equals(code) || "DE:205".equals(code);
     }
 
     static RoadRules[] forWay(Map<String, String> tags) {
@@ -58,7 +97,8 @@ final class RoadRules {
         if (speed < 0 || !directionCertain) return new RoadRules(speed, false, 0);
         String passing = directional(tags, "overtaking", direction);
         int weight = weightCertain ? parseWeight(directional(tags, "maxweight", direction)) : 0;
-        return new RoadRules(speed, overtakingCertain && "no".equals(passing), weight);
+        return new RoadRules(speed, overtakingCertain && "no".equals(passing), weight,
+                mappedSigns(directional(tags, "traffic_sign", direction)));
     }
 
     private static String directional(Map<String, String> tags, String key, String direction) {
@@ -74,9 +114,56 @@ final class RoadRules {
         return (int) Math.round(Double.parseDouble(value) * 10);
     }
 
+    static List<String> mappedSigns(String raw) {
+        if (raw == null || raw.isEmpty()) return Collections.emptyList();
+        List<String> signs = new ArrayList<>();
+        String country = "";
+        for (String part : raw.split("[;,|]")) {
+            String id = part.trim();
+            if (!id.matches("[A-Za-z0-9_:.+\\[\\]-]{1,48}") || "yes".equals(id) || "no".equals(id)) continue;
+            if (id.matches("[A-Za-z]{2}:.+")) country = id.substring(0, 3);
+            else if (!country.isEmpty() && Character.isDigit(id.charAt(0))) id = country + id;
+            if (!signs.contains(id)) signs.add(id);
+            if (signs.size() >= 16) break;
+        }
+        return Collections.unmodifiableList(signs);
+    }
+
+    static String encoded(List<String> codes) {
+        StringBuilder text = new StringBuilder();
+        for (String code : codes) {
+            if (text.length() > 0) text.append('|');
+            text.append(code);
+        }
+        return text.toString();
+    }
+
+    static List<String> pointSigns(Map<String, String> tags, String direction, boolean oneWay) {
+        if (tags == null) return Collections.emptyList();
+        String key = "traffic_sign:" + direction;
+        if (tags.containsKey(key)) return mappedSigns(tags.get(key));
+        String applies = tags.containsKey("traffic_sign:direction") ? tags.get("traffic_sign:direction") : tags.get("direction");
+        if (!(direction.equals(applies) || "both".equals(applies) || (applies == null && oneWay))) {
+            return Collections.emptyList();
+        }
+        String raw = tags.get("traffic_sign");
+        String highway = tags.get("highway");
+        if (raw == null && ("stop".equals(highway) || "give_way".equals(highway))) raw = highway;
+        return mappedSigns(raw);
+    }
+
+    RoadRules withPoints(List<String> points) {
+        if (points.isEmpty()) return this;
+        List<String> combined = new ArrayList<>(points);
+        for (String sign : mapped) if (!combined.contains(sign)) combined.add(sign);
+        return new RoadRules(speed, noOvertaking, weightTenths, combined);
+    }
+
     static RoadRules common(RoadRules a, RoadRules b) {
+        List<String> agreed = new ArrayList<>(a.mapped);
+        agreed.retainAll(b.mapped);
         return new RoadRules(a.speed == b.speed ? a.speed : 0,
                 a.noOvertaking && b.noOvertaking,
-                a.weightTenths == b.weightTenths ? a.weightTenths : 0);
+                a.weightTenths == b.weightTenths ? a.weightTenths : 0, agreed);
     }
 }

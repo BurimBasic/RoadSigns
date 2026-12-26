@@ -20,7 +20,8 @@ final class RoadCache {
     static final Object LOCK = new Object();
     static final Set<String> OPEN = new HashSet<>();
     private static final String LEGACY = "auto-road-v1-";
-    private static final String CURRENT = "auto-road-v2-";
+    private static final String PREVIOUS = "auto-road-v2-";
+    private static final String CURRENT = "auto-road-v3-";
     private final Context app;
     private final SharedPreferences prefs;
 
@@ -44,8 +45,19 @@ final class RoadCache {
                 : String.format(Locale.US, "%.1f MiB", bytes / (double) MIB);
     }
 
+    static String previousName(String legacy) {
+        return PREVIOUS + legacy.substring(LEGACY.length());
+    }
+
+    String bestName(String legacy) {
+        String current = currentName(legacy);
+        if (app.getDatabasePath(current).isFile()) return current;
+        String previous = previousName(legacy);
+        return app.getDatabasePath(previous).isFile() ? previous : legacy;
+    }
+
     private static boolean isTile(String name) {
-        return (name.startsWith(LEGACY) || name.startsWith(CURRENT)) && name.endsWith(".db");
+        return (name.startsWith(LEGACY) || name.startsWith(PREVIOUS) || name.startsWith(CURRENT)) && name.endsWith(".db");
     }
 
     private File directory() {
@@ -73,8 +85,7 @@ final class RoadCache {
         pinned.addAll(prefs.getStringSet(OfflineArea.READY, Collections.emptySet()));
         Set<String> keep = new HashSet<>(OPEN);
         for (String tile : pinned) {
-            String current = currentName(tile);
-            keep.add(app.getDatabasePath(current).isFile() ? current : tile);
+            keep.add(bestName(tile));
         }
         return keep;
     }
@@ -95,7 +106,8 @@ final class RoadCache {
         for (File tile : files) {
             String name = tile.getName();
             if (keep.contains(name) || name.equals(replacing)) continue;
-            boolean superseded = name.startsWith(LEGACY) && app.getDatabasePath(currentName(name)).isFile();
+            String legacy = LEGACY + name.substring(LEGACY.length());
+            boolean superseded = !name.equals(bestName(legacy));
             if (superseded || used - reclaimable + incomingBytes > limit || free() < RESERVE + stagingBytes) {
                 long bytes = size(tile);
                 if (app.deleteDatabase(name)) used -= bytes;

@@ -1,5 +1,6 @@
 package io.github.burimbasic.roadsigns;
 
+import java.util.Collections;
 import java.util.List;
 
 public final class RoadMatcher {
@@ -12,12 +13,18 @@ public final class RoadMatcher {
         final double latA, lonA, latB, lonB;
         // -1 means prohibited direction; 0 means no supported speed value.
         final RoadRules forward, backward;
+        final List<String> forwardPoints, backwardPoints;
 
         public Segment(double latA, double lonA, double latB, double lonB, int forward, int backward) {
             this(latA, lonA, latB, lonB, new RoadRules(forward, false, 0), new RoadRules(backward, false, 0));
         }
 
         Segment(double latA, double lonA, double latB, double lonB, RoadRules forward, RoadRules backward) {
+            this(latA, lonA, latB, lonB, forward, backward, Collections.emptyList(), Collections.emptyList());
+        }
+
+        Segment(double latA, double lonA, double latB, double lonB, RoadRules forward, RoadRules backward,
+                List<String> forwardPoints, List<String> backwardPoints) {
             if (!(Math.abs(latA) <= 90 && Math.abs(latB) <= 90 &&
                     Math.abs(lonA) <= 180 && Math.abs(lonB) <= 180 &&
                     Math.abs(latA - latB) <= 0.01 && Math.abs(lonA - lonB) < 180 && (latA != latB || lonA != lonB) &&
@@ -30,6 +37,8 @@ public final class RoadMatcher {
             this.lonB = lonB;
             this.forward = forward;
             this.backward = backward;
+            this.forwardPoints = forwardPoints;
+            this.backwardPoints = backwardPoints;
         }
 
         private static boolean validExtra(RoadRules rules) {
@@ -103,6 +112,9 @@ public final class RoadMatcher {
             if (Math.abs(alignment) < headingThreshold) continue;
             RoadRules rules = alignment >= 0 ? segment.forward : segment.backward;
             if (rules.speed < 0) continue;
+            boolean approach = projection >= 0 && projection <= 1
+                    && (alignment >= 0 ? 1 - projection : projection) * Math.sqrt(lengthSquared) <= 90;
+            if (approach) rules = rules.withPoints(alignment >= 0 ? segment.forwardPoints : segment.backwardPoints);
             if (firstSpeed < 0) firstSpeed = rules.speed;
             else if (rules.speed != firstSpeed) speedConflict = true;
             common = common == null ? rules : RoadRules.common(common, rules);

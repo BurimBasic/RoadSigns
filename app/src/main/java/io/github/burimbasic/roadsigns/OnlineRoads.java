@@ -53,7 +53,7 @@ final class OnlineRoads {
     }
 
     boolean contains(String name) {
-        return containsCurrentData(name) || app.getDatabasePath(name).isFile();
+        return app.getDatabasePath(cache.bestName(name)).isFile();
     }
 
     boolean containsCurrentData(String name) {
@@ -106,7 +106,7 @@ final class OnlineRoads {
                 close();
                 return Collections.emptyList();
             }
-            String name = containsCurrentData(tile.name) ? RoadCache.currentName(tile.name) : tile.name;
+            String name = cache.bestName(tile.name);
             if (!name.equals(currentName)) {
                 close();
                 current = new RoadStore(app, name);
@@ -149,7 +149,7 @@ final class OnlineRoads {
         File csv = null;
         try {
             synchronized (RoadCache.LOCK) {
-                String blocked = cache.makeRoom(0, RoadCache.STAGING_SPACE, tile.name);
+                String blocked = cache.makeRoom(0, RoadCache.STAGING_SPACE, cache.bestName(tile.name));
                 if (blocked != null) {
                     state(blocked);
                     return;
@@ -167,7 +167,8 @@ final class OnlineRoads {
                 }
                 synchronized (RoadCache.LOCK) {
                     File pending = app.getDatabasePath(staging);
-                    String blocked = cache.makeRoom(pending.length(), 0, tile.name);
+                    String previous = cache.bestName(tile.name);
+                    String blocked = cache.makeRoom(pending.length(), 0, previous);
                     if (blocked != null) {
                         state(blocked);
                         return;
@@ -176,7 +177,7 @@ final class OnlineRoads {
                     if (!pending.renameTo(target)) throw new IOException("Cache publish failed");
                     // The newly published cell supersedes the older copy even
                     // when the offline square pins this location.
-                    if (tile.name.equals(currentName)) close();
+                    if (previous.equals(currentName)) close();
                     cache.makeRoom(0, 0, null);
                 }
             } catch (IOException | RuntimeException e) {
@@ -267,7 +268,7 @@ final class OnlineRoads {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(35000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.2.1 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.3.0 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
@@ -284,7 +285,7 @@ final class OnlineRoads {
             try (BoundedInput wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD, read -> progress(read, total));
                  InputStream xml = new BoundedInput("gzip".equalsIgnoreCase(connection.getContentEncoding())
                          ? new GZIPInputStream(wire) : wire, MAX_XML);
-                 BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(csv), "UTF-8"))) {
+                 BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new BoundedCsv(new FileOutputStream(csv)), "UTF-8"))) {
                 try {
                     OverpassRoadParser.parse(Xml.newPullParser(), xml, writer);
                 } catch (OverpassRoadParser.AreaLimitException e) {
@@ -299,6 +300,24 @@ final class OnlineRoads {
             }
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static final class BoundedCsv extends FilterOutputStream {
+        private int remaining = 16 * 1024 * 1024;
+
+        BoundedCsv(OutputStream out) { super(out); }
+
+        @Override public void write(byte[] buffer, int offset, int count) throws IOException {
+            if (count > remaining) throw new OverpassRoadParser.AreaLimitException("offline cell too large");
+            out.write(buffer, offset, count);
+            remaining -= count;
+        }
+
+        @Override public void write(int value) throws IOException {
+            if (remaining == 0) throw new OverpassRoadParser.AreaLimitException("offline cell too large");
+            out.write(value);
+            remaining--;
         }
     }
 

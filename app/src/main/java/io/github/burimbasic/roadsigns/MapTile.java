@@ -71,6 +71,11 @@ final class MapTile {
         String bounds = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", south, west, north, east);
         return "[out:xml][timeout:25][maxsize:33554432];way[highway~\"^(motorway|trunk|primary|"
                 + "secondary|tertiary)(_link)?$|^(unclassified|residential|living_street|service|road|track)$\"]"
-                + "(" + bounds + ");out geom(" + bounds + ");";
+                + "(" + bounds + ")->.roads;"
+                + "(node(w.roads)[traffic_sign](" + bounds + ");"
+                + "node(w.roads)[\"traffic_sign:forward\"](" + bounds + ");"
+                + "node(w.roads)[\"traffic_sign:backward\"](" + bounds + ");"
+                + "node(w.roads)[highway~\"^(stop|give_way)$\"](" + bounds + "););out body;"
+                + ".roads out geom(" + bounds + ");";
     }
 }
