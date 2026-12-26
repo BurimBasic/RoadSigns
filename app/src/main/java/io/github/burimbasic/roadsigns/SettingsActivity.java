@@ -13,7 +13,7 @@ public final class SettingsActivity extends Activity {
     private LinearLayout root;
     private TextView status;
     private SignView preview;
-    private Button toggle,importButton;
+    private Button toggle, importButton, roadImportButton;
     private boolean importing;
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -32,14 +32,22 @@ public final class SettingsActivity extends Activity {
         slider("Size (px)","size",36,110,80);
         slider("Horizontal position (%)","x",0,100,100);
         slider("Vertical position (%)","y",0,100,0);
-        importButton=button("Import offline signs CSV",v->{
-            if(importing)return;
-            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
-            try { startActivityForResult(i,2); } catch(ActivityNotFoundException e) { Toast.makeText(this,"No file picker installed",Toast.LENGTH_LONG).show(); }
-        });
+        importButton = button("Import point signs CSV", v -> pickCsv(2));
+        roadImportButton = button("Import road segments CSV", v -> pickCsv(3));
         TextView note=new TextView(this);
-        note.setText("Shows approaching mapped speed signs only. No sign is displayed without a recent directional GPS fix and matching offline data. Always follow actual road signs.");
+        note.setText("Uses the last successfully imported dataset. OpenStreetMap road data: © OpenStreetMap contributors (ODbL). Always follow actual road signs.");
         root.addView(note); refresh();
+    }
+    private void pickCsv(int requestCode) {
+        if (importing) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("*/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(intent, requestCode);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No file picker installed", Toast.LENGTH_LONG).show();
+        }
     }
     private Button button(String text,View.OnClickListener listener) {
         Button b=new Button(this);b.setText(text);b.setOnClickListener(listener);root.addView(b);return b;
@@ -73,7 +81,7 @@ public final class SettingsActivity extends Activity {
                 return;
             }
         }
-        if(prefs.getInt("count",0)==0){Toast.makeText(this,"Import offline signs first",Toast.LENGTH_LONG).show();return;}
+        if(prefs.getInt(prefs.getBoolean("road_mode",false) ? "road_count" : "count",0)==0){Toast.makeText(this,"Import an offline dataset first",Toast.LENGTH_LONG).show();return;}
         prefs.edit().putBoolean("enabled",true).apply();
         try { OverlayService.startIfEnabled(this); }
         catch(RuntimeException e){prefs.edit().putBoolean("enabled",false).apply();Toast.makeText(this,"Unable to start overlay",Toast.LENGTH_LONG).show();}
@@ -83,22 +91,41 @@ public final class SettingsActivity extends Activity {
         boolean enabled=prefs.getBoolean("enabled",false);
         if(toggle!=null){toggle.setText(enabled?"Disable overlay":"Enable overlay");toggle.setEnabled(!importing);}
         if(importButton!=null)importButton.setEnabled(!importing);
-        if(status!=null)status.setText(importing?"Importing…":("Overlay requested: "+(enabled?"ON":"OFF")+"  |  Offline signs: "+prefs.getInt("count",0)));
+        if (roadImportButton != null) roadImportButton.setEnabled(!importing);
+        boolean roadMode = prefs.getBoolean("road_mode", false);
+        int count = prefs.getInt(roadMode ? "road_count" : "count", 0);
+        if (status != null) status.setText(importing ? "Importing…" :
+                "Overlay requested: " + (enabled ? "ON" : "OFF") + "  |  " +
+                (roadMode ? "Road segments: " : "Point signs: ") + count);
     }
     @Override protected void onResume(){super.onResume();refresh();}
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=2||result!=RESULT_OK||data==null||data.getData()==null||importing)return;
+        if((request!=2 && request!=3)||result!=RESULT_OK||data==null||data.getData()==null||importing)return;
         final Uri uri=data.getData();
         final Context app=getApplicationContext();
         prefs.edit().putBoolean("enabled",false).apply();stopService(new Intent(this,OverlayService.class));
         importing=true;refresh();
         new Thread(()->{
             String message;
-            try(SignStore store=new SignStore(app)){
-                int count=store.replace(app.getContentResolver().openInputStream(uri));
-                prefs.edit().putInt("count",count).apply();message="Imported "+count+" signs";
-            }catch(Exception e){message="Import failed; previous database retained";}
+            boolean roadMode = request == 3;
+            try {
+                int count;
+                if (roadMode) {
+                    try (RoadStore store = new RoadStore(app)) {
+                        count = store.replace(app.getContentResolver().openInputStream(uri));
+                    }
+                } else {
+                    try (SignStore store = new SignStore(app)) {
+                        count = store.replace(app.getContentResolver().openInputStream(uri));
+                    }
+                }
+                prefs.edit().putInt(roadMode ? "road_count" : "count", count)
+                        .putBoolean("road_mode", roadMode).apply();
+                message = "Imported " + count + (roadMode ? " road segments" : " signs");
+            } catch (Exception e) {
+                message = "Import failed; previous database retained";
+            }
             final String resultMessage=message;
             runOnUiThread(()->{importing=false;refresh();if(!isFinishing())Toast.makeText(this,resultMessage,Toast.LENGTH_LONG).show();});
         }).start();

@@ -22,8 +22,10 @@ jobs:
       - name: Test matching
         run: |
           mkdir -p /tmp/roadsigns-test
-          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/SignMatcher.java tests/SignMatcherTest.java
+          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/SignMatcher.java app/src/main/java/io/github/burimbasic/roadsigns/RoadMatcher.java tests/SignMatcherTest.java tests/RoadMatcherTest.java
           java -cp /tmp/roadsigns-test SignMatcherTest
+          java -cp /tmp/roadsigns-test RoadMatcherTest
+          python3 -m unittest discover -s tests
       - run: gradle --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:

@@ -16,6 +16,7 @@ public final class OverlayService extends Service implements LocationListener {
     private SignView view;
     private LocationManager gps;
     private SignStore store;
+    private RoadStore roads;
     private WindowManager.LayoutParams layout;
     private Location lastFix;
     private final Runnable tick = new Runnable() {
@@ -34,6 +35,7 @@ public final class OverlayService extends Service implements LocationListener {
     @Override public void onCreate() {
         super.onCreate();
         store = new SignStore(this);
+        roads = new RoadStore(this);
         windows = (WindowManager)getSystemService(WINDOW_SERVICE);
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);
     }
@@ -73,10 +75,18 @@ public final class OverlayService extends Service implements LocationListener {
         long age=(SystemClock.elapsedRealtimeNanos()-l.getElapsedRealtimeNanos())/1000000;
         if(age<0 || age>3000) { hide(); return; }
         try {
-            List<SignMatcher.Sign> candidates=store.nearby(l.getLatitude(),l.getLongitude());
-            SignMatcher.Sign sign=SignMatcher.match(new SignMatcher.Fix(l.getLatitude(),l.getLongitude(),
-                l.getBearing(),l.getSpeed(),l.getAccuracy(),age),candidates);
-            if(sign==null) hide(); else show(sign.limit);
+            SignMatcher.Fix fix = new SignMatcher.Fix(l.getLatitude(), l.getLongitude(),
+                    l.getBearing(), l.getSpeed(), l.getAccuracy(), age);
+            boolean roadMode = getSharedPreferences(PREFS,0).getBoolean("road_mode", false);
+            int limit;
+            if (roadMode) {
+                limit = RoadMatcher.limitAt(fix, roads.nearby(fix.lat, fix.lon));
+            } else {
+                List<SignMatcher.Sign> candidates = store.nearby(fix.lat, fix.lon);
+                SignMatcher.Sign sign = SignMatcher.match(fix, candidates);
+                limit = sign == null ? 0 : sign.limit;
+            }
+            if (limit == 0) hide(); else show(limit);
         } catch (RuntimeException e) { hide(); }
     }
     private void show(int limit) {
@@ -118,6 +128,7 @@ public final class OverlayService extends Service implements LocationListener {
         handler.removeCallbacksAndMessages(null); hide();
         if(gps!=null) gps.removeUpdates(this);
         if(store!=null) store.close();
+        if(roads!=null) roads.close();
         stopForeground(true); super.onDestroy();
     }
 }
