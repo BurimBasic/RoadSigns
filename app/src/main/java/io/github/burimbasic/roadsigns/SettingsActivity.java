@@ -1,0 +1,106 @@
+package io.github.burimbasic.roadsigns;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.view.*;
+import android.widget.*;
+
+public final class SettingsActivity extends Activity {
+    private SharedPreferences prefs;
+    private LinearLayout root;
+    private TextView status;
+    private SignView preview;
+    private Button toggle,importButton;
+    private boolean importing;
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        prefs=getSharedPreferences(OverlayService.PREFS,0);
+        ScrollView scroll=new ScrollView(this);
+        root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        int pad=16; root.setPadding(pad,pad,pad,pad); scroll.addView(root); setContentView(scroll);
+        TextView title=new TextView(this); title.setText("RoadSigns"); title.setTextSize(26); root.addView(title);
+        status=new TextView(this); root.addView(status);
+        toggle=button("Enable overlay",new View.OnClickListener(){ public void onClick(View v){toggle();}});
+        CheckBox boot=new CheckBox(this); boot.setText("Start after boot"); boot.setChecked(prefs.getBoolean("boot",false));
+        boot.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("boot",checked).apply()); root.addView(boot);
+        TextView demo=new TextView(this); demo.setText("Preview (sample only)"); root.addView(demo);
+        preview=new SignView(this); preview.showLimit(50);
+        root.addView(preview,new LinearLayout.LayoutParams(prefs.getInt("size",80),prefs.getInt("size",80)));
+        slider("Size (px)","size",36,110,80);
+        slider("Horizontal position (%)","x",0,100,100);
+        slider("Vertical position (%)","y",0,100,0);
+        importButton=button("Import offline signs CSV",v->{
+            if(importing)return;
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
+            try { startActivityForResult(i,2); } catch(ActivityNotFoundException e) { Toast.makeText(this,"No file picker installed",Toast.LENGTH_LONG).show(); }
+        });
+        TextView note=new TextView(this);
+        note.setText("Shows approaching mapped speed signs only. No sign is displayed without a recent directional GPS fix and matching offline data. Always follow actual road signs.");
+        root.addView(note); refresh();
+    }
+    private Button button(String text,View.OnClickListener listener) {
+        Button b=new Button(this);b.setText(text);b.setOnClickListener(listener);root.addView(b);return b;
+    }
+    private void slider(String label,String key,int min,int max,int def) {
+        TextView value=new TextView(this); root.addView(value);
+        SeekBar s=new SeekBar(this); s.setMax(max-min);
+        int current=prefs.getInt(key,def);
+        s.setProgress(current-min);value.setText(label+": "+current);root.addView(s);
+        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){}
+            public void onProgressChanged(SeekBar s,int progress,boolean user) {
+                int n=min+progress; value.setText(label+": "+n);prefs.edit().putInt(key,n).apply();
+                if("size".equals(key)){preview.setLayoutParams(new LinearLayout.LayoutParams(n,n));}
+            }
+        });
+    }
+    private void toggle() {
+        if(importing)return;
+        if(prefs.getBoolean("enabled",false)){
+            prefs.edit().putBoolean("enabled",false).apply();stopService(new Intent(this,OverlayService.class));refresh();return;
+        }
+        if(Build.VERSION.SDK_INT>=23){
+            if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION},1);return;
+            }
+            if(!Settings.canDrawOverlays(this)){
+                try{startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));}
+                catch(ActivityNotFoundException e){Toast.makeText(this,"Overlay permission not available",Toast.LENGTH_LONG).show();}
+                return;
+            }
+        }
+        if(prefs.getInt("count",0)==0){Toast.makeText(this,"Import offline signs first",Toast.LENGTH_LONG).show();return;}
+        prefs.edit().putBoolean("enabled",true).apply();
+        try { OverlayService.startIfEnabled(this); }
+        catch(RuntimeException e){prefs.edit().putBoolean("enabled",false).apply();Toast.makeText(this,"Unable to start overlay",Toast.LENGTH_LONG).show();}
+        refresh();
+    }
+    private void refresh(){
+        boolean enabled=prefs.getBoolean("enabled",false);
+        if(toggle!=null){toggle.setText(enabled?"Disable overlay":"Enable overlay");toggle.setEnabled(!importing);}
+        if(importButton!=null)importButton.setEnabled(!importing);
+        if(status!=null)status.setText(importing?"Importing…":("Overlay requested: "+(enabled?"ON":"OFF")+"  |  Offline signs: "+prefs.getInt("count",0)));
+    }
+    @Override protected void onResume(){super.onResume();refresh();}
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=2||result!=RESULT_OK||data==null||data.getData()==null||importing)return;
+        final Uri uri=data.getData();
+        final Context app=getApplicationContext();
+        prefs.edit().putBoolean("enabled",false).apply();stopService(new Intent(this,OverlayService.class));
+        importing=true;refresh();
+        new Thread(()->{
+            String message;
+            try(SignStore store=new SignStore(app)){
+                int count=store.replace(app.getContentResolver().openInputStream(uri));
+                prefs.edit().putInt("count",count).apply();message="Imported "+count+" signs";
+            }catch(Exception e){message="Import failed; previous database retained";}
+            final String resultMessage=message;
+            runOnUiThread(()->{importing=false;refresh();if(!isFinishing())Toast.makeText(this,resultMessage,Toast.LENGTH_LONG).show();});
+        }).start();
+    }
+}
