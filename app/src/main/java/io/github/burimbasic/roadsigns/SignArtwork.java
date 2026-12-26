@@ -87,8 +87,12 @@ final class SignArtwork {
             default:
                 if (!sign.startsWith("RU:")) return "";
                 String id = sign.substring(3);
-                // Signs with variable legends require the actual value from the map.
-                return id.matches("3\\.1[1-6]|3\\.2[45]|4\\.[67]|6\\.2") ? "" : id;
+                // A catalog example may contain a distance, destination or time
+                // that does not apply at the point where this sign is mapped.
+                if (id.matches("(?:3\\.1[1-6]|3\\.2[45]|4\\.[67]|5\\.(?:2[3-6]|27|28|3[1-4])"
+                        + "|6\\.(?:2|9|10|11|12|13|14|16|17|18|19|20)(?:\\..+)?"
+                        + "|8\\.(?:1|2|5|9|11|18|19)(?:\\..+)?)")) return "";
+                return id;
         }
     }
 
