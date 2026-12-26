@@ -29,6 +29,13 @@ jobs:
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTileTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTrustTest
           python3 -m unittest discover -s tests
+      - name: Test large road cells with the legacy XML parser
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location https://repo.maven.apache.org/maven2/net/sf/kxml/kxml2/2.3.0/kxml2-2.3.0.jar -o /tmp/roadsigns-kxml2.jar
+          echo 'f264dd9f79a1fde10ce5ecc53221eff24be4c9331c830b7d52f2f08a7b633de2  /tmp/roadsigns-kxml2.jar' | sha256sum -c -
+          javac -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/OverpassRoadParser.java tests/OverpassRoadParserTest.java
+          java -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test io.github.burimbasic.roadsigns.OverpassRoadParserTest
       - run: gradle --no-daemon :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:

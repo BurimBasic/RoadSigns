@@ -51,7 +51,7 @@ public final class SettingsActivity extends Activity {
         importButton = button("Import point signs CSV", v -> pickCsv(2));
         roadImportButton = button("Import road segments CSV", v -> pickCsv(3));
         TextView note=new TextView(this);
-        note.setText("Automatic downloads send only the map area bounds to Overpass. OpenStreetMap road data: © OpenStreetMap contributors (ODbL). Always follow actual road signs.");
+        note.setText("Automatic downloads send the map area bounds to VK Maps or Private.coffee. OpenStreetMap road data: © OpenStreetMap contributors (ODbL). Always follow actual road signs.");
         root.addView(note); refresh();
     }
     private void chooseOfflineArea() {

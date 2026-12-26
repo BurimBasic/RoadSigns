@@ -5,7 +5,7 @@ import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.util.Xml;
 import android.util.Log;
-import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
 import org.conscrypt.Conscrypt;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -24,12 +24,11 @@ import java.util.zip.GZIPInputStream;
 
 final class OnlineRoads {
     private static final int MAX_DOWNLOAD = 4 * 1024 * 1024;
-    private static final int MAX_XML = 12 * 1024 * 1024;
-    private static final int MAX_ROWS = 40000;
+    private static final int MAX_XML = 32 * 1024 * 1024;
     private static final int CACHE_TILES = 6;
     private static final long RETRY_MS = 120000;
     private static final String[] ENDPOINTS = {
-            "https://overpass-api.de/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"
     };
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
@@ -234,7 +233,7 @@ final class OnlineRoads {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(35000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.1.7 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.1.8 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
@@ -251,8 +250,10 @@ final class OnlineRoads {
                          ? new GZIPInputStream(wire) : wire, MAX_XML);
                  BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(csv), "UTF-8"))) {
                 try {
-                    parse(xml, writer);
-                } catch (IOException | org.xmlpull.v1.XmlPullParserException | IllegalArgumentException e) {
+                    OverpassRoadParser.parse(Xml.newPullParser(), xml, writer);
+                } catch (OverpassRoadParser.AreaLimitException e) {
+                    throw new MapFailure(e.getMessage(), e);
+                } catch (IOException | XmlPullParserException | IllegalArgumentException e) {
                     if (e instanceof SocketTimeoutException) throw (SocketTimeoutException) e;
                     if (e instanceof javax.net.ssl.SSLException) throw (javax.net.ssl.SSLException) e;
                     Log.w("RoadSigns", "Map data failure: " + e.getClass().getSimpleName());
@@ -262,62 +263,6 @@ final class OnlineRoads {
         } finally {
             connection.disconnect();
         }
-    }
-
-    private static void parse(InputStream input, BufferedWriter writer) throws Exception {
-        XmlPullParser xml = Xml.newPullParser();
-        xml.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
-        xml.setInput(input, null);
-        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh\n");
-        List<double[]> points = new ArrayList<>();
-        Map<String, String> tags = new HashMap<>();
-        boolean root = false;
-        int count = 0;
-        for (int type = xml.nextToken(); type != XmlPullParser.END_DOCUMENT; type = xml.nextToken()) {
-            if (type == XmlPullParser.DOCDECL) throw new IOException("Unexpected XML doctype");
-            String name = xml.getName();
-            if (type == XmlPullParser.START_TAG) {
-                if (xml.getDepth() == 1) {
-                    if (!"osm".equals(name)) throw new IOException("Unexpected map response");
-                    root = true;
-                } else if ("remark".equals(name) && xml.getDepth() == 2) {
-                    throw new IOException("Incomplete map response");
-                } else if ("way".equals(name) && xml.getDepth() == 2) {
-                    points.clear();
-                    tags.clear();
-                } else if (xml.getDepth() == 3 && "nd".equals(name)) {
-                    String lat = xml.getAttributeValue(null, "lat");
-                    String lon = xml.getAttributeValue(null, "lon");
-                    if (points.size() >= 10000) throw new IOException("Way geometry too large");
-                    points.add(lat == null || lon == null ? null :
-                            new double[]{Double.parseDouble(lat), Double.parseDouble(lon)});
-                } else if (xml.getDepth() == 3 && "tag".equals(name)) {
-                    tags.put(xml.getAttributeValue(null, "k"), xml.getAttributeValue(null, "v"));
-                }
-            } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "way".equals(name)) {
-                if ("yes".equals(tags.get("area"))) continue;
-                int[] limits = OsmLimits.forWay(tags);
-                for (int i = 1; i < points.size(); i++) {
-                    double[] a = points.get(i - 1);
-                    double[] b = points.get(i);
-                    if (a == null || b == null) continue;
-                    double dy = b[0] - a[0], dx = b[1] - a[1];
-                    if ((dx == 0 && dy == 0) || Math.abs(dx) >= 180) continue;
-                    int parts = (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 0.008);
-                    double y = a[0], x = a[1];
-                    for (int j = 1; j <= parts; j++) {
-                        if (++count > MAX_ROWS) throw new IOException("Map area too large");
-                        double nextY = j == parts ? b[0] : a[0] + dy * j / parts;
-                        double nextX = j == parts ? b[1] : a[1] + dx * j / parts;
-                        writer.write(y + "," + x + "," + nextY + "," + nextX + ","
-                                + limits[0] + "," + limits[1] + "\n");
-                        y = nextY;
-                        x = nextX;
-                    }
-                }
-            }
-        }
-        if (!root) throw new IOException("Missing map response");
     }
 
     private static final class MapFailure extends IOException {
