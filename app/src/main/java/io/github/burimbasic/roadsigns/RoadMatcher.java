@@ -112,7 +112,7 @@ public final class RoadMatcher {
             return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits");
         }
         if (!onSegment || common == null) return new Match(RoadRules.NONE, "GPS position and direction did not match a road");
-        if (!common.hasSigns()) return new Match(RoadRules.NONE, "Matched road has no mapped speed limit");
+        if (!common.hasSigns()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map");
         return new Match(common, null);
     }
 }

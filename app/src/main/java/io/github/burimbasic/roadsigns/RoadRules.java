@@ -46,9 +46,9 @@ final class RoadRules {
                 || "motorway".equals(tags.get("highway"))));
         boolean backwardOnly = "-1".equals(one);
         return new RoadRules[]{
-                backwardOnly ? new RoadRules(-1, false, 0)
+                directionCertain && backwardOnly ? new RoadRules(-1, false, 0)
                         : fromTags(tags, limits[0], "forward", directionCertain, overtakingCertain, weightCertain),
-                forwardOnly ? new RoadRules(-1, false, 0)
+                directionCertain && forwardOnly ? new RoadRules(-1, false, 0)
                         : fromTags(tags, limits[1], "backward", directionCertain, overtakingCertain, weightCertain)
         };
     }

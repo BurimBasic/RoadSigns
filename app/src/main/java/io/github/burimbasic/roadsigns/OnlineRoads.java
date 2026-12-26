@@ -49,7 +49,11 @@ final class OnlineRoads {
     }
 
     boolean contains(String name) {
-        return app.getDatabasePath(enriched(name)).isFile() || app.getDatabasePath(name).isFile();
+        return containsCurrentData(name) || app.getDatabasePath(name).isFile();
+    }
+
+    boolean containsCurrentData(String name) {
+        return app.getDatabasePath(enriched(name)).isFile();
     }
 
     boolean retryDue(String name) {
@@ -65,7 +69,7 @@ final class OnlineRoads {
     }
 
     void request(MapTile tile) {
-        if (app.getDatabasePath(enriched(tile.name)).isFile()) return;
+        if (containsCurrentData(tile.name)) return;
         ConnectivityManager manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
         NetworkInfo network = manager == null ? null : manager.getActiveNetworkInfo();
         if (network == null || !network.isConnected()) return;
@@ -86,7 +90,7 @@ final class OnlineRoads {
     List<RoadMatcher.Segment> nearby(double lat, double lon) {
         MapTile tile = MapTile.at(lat, lon);
         if (tile == null || !contains(tile.name)) return Collections.emptyList();
-        String name = app.getDatabasePath(enriched(tile.name)).isFile() ? enriched(tile.name) : tile.name;
+        String name = containsCurrentData(tile.name) ? enriched(tile.name) : tile.name;
         if (!name.equals(currentName)) {
             close();
             current = new RoadStore(app, name);

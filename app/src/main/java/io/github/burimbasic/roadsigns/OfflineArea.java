@@ -60,7 +60,7 @@ final class OfflineArea {
         String next = null;
         int done = 0;
         for (String tile : active) {
-            if (roads.contains(tile)) done++;
+            if (roads.containsCurrentData(tile)) done++;
             else if (roads.retryDue(tile) && (next == null || tile.compareTo(next) < 0)) next = tile;
         }
         if (done == active.size()) {

@@ -18,7 +18,7 @@ public final class RoadDiagnosticTest {
                 new SignMatcher.Fix(0, 0, 0, 12, 20, 1000), Collections.singletonList(known)));
         reason("No road segments nearby in the downloaded map", RoadMatcher.match(good, Collections.emptyList()));
         reason("Nearby roads have different or unknown limits", RoadMatcher.match(good, Arrays.asList(known, unknown)));
-        reason("Matched road has no mapped speed limit", RoadMatcher.match(good, Collections.singletonList(unknown)));
+        reason("Matched road has no supported signs in the map", RoadMatcher.match(good, Collections.singletonList(unknown)));
         if (RoadMatcher.match(good, Collections.singletonList(known)).limit != 50) throw new AssertionError();
         SignMatcher.Fix weak = new SignMatcher.Fix(0, 0, 0, 12, 20, 1000);
         Map<String, String> tags = new HashMap<>();
