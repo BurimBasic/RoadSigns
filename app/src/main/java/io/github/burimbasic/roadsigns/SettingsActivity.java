@@ -17,8 +17,10 @@ public final class SettingsActivity extends Activity {
     private boolean importing;
     private CheckBox autoArea;
     private TextView coverageStatus;
+    private TextView signStatus;
     private final SharedPreferences.OnSharedPreferenceChangeListener statusListener =
-            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key) || OfflineArea.STATUS.equals(key)) refresh(); };
+            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key) || OfflineArea.STATUS.equals(key) || OverlayService.SIGN_STATUS.equals(key)
+                    || OverlayService.DRIVE_STATUS.equals(key)) refresh(); };
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs=getSharedPreferences(OverlayService.PREFS,0);
@@ -28,6 +30,8 @@ public final class SettingsActivity extends Activity {
         TextView title=new TextView(this); title.setText(R.string.app_name); title.setTextSize(26); root.addView(title);
         status=new TextView(this); root.addView(status);
         toggle=button("Enable overlay",new View.OnClickListener(){ public void onClick(View v){toggle();}});
+        signStatus = new TextView(this);
+        root.addView(signStatus);
         autoArea = new CheckBox(this);
         autoArea.setText("Download road area automatically");
         autoArea.setChecked(prefs.getBoolean("auto_area", true));
@@ -127,6 +131,11 @@ public final class SettingsActivity extends Activity {
         if (autoArea.isChecked() != auto) autoArea.setChecked(auto);
         autoArea.setEnabled(!importing);
         coverageStatus.setText(prefs.getString(OfflineArea.STATUS, ""));
+        String lastDrive = prefs.getString(OverlayService.DRIVE_STATUS, "");
+        String live = prefs.getString(OverlayService.SIGN_STATUS, "Waiting for overlay service");
+        signStatus.setText((enabled ? "Sign: " + live : "Sign: overlay disabled") +
+                (lastDrive.isEmpty() || (enabled && lastDrive.equals(live))
+                        ? "" : "\nLast drive: " + lastDrive));
         boolean roadMode = prefs.getBoolean("road_mode", false);
         int count = prefs.getInt(roadMode ? "road_count" : "count", 0);
         if (status != null) status.setText(importing ? "Importing…" :

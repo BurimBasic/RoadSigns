@@ -11,6 +11,9 @@ import java.util.List;
 
 public final class OverlayService extends Service implements LocationListener {
     static final String PREFS = "roadsigns";
+    static final String SIGN_STATUS = "sign_status";
+    static final String DRIVE_STATUS = "last_drive_status";
+    private SharedPreferences prefs;
     private final Handler handler = new Handler();
     private WindowManager windows;
     private SignView view;
@@ -36,6 +39,7 @@ public final class OverlayService extends Service implements LocationListener {
     }
     @Override public void onCreate() {
         super.onCreate();
+        prefs = getSharedPreferences(PREFS, 0);
         store = new SignStore(this);
         roads = new RoadStore(this);
         online = new OnlineRoads(this);
@@ -54,6 +58,7 @@ public final class OverlayService extends Service implements LocationListener {
             handler.removeCallbacks(tick);
             handler.post(tick);
         } catch (RuntimeException e) {
+            signStatus("Could not start GPS overlay (" + e.getClass().getSimpleName() + ")", false);
             hide(); stopSelf(); return START_NOT_STICKY;
         }
         return START_STICKY;
@@ -71,38 +76,89 @@ public final class OverlayService extends Service implements LocationListener {
             .setContentText("GPS overlay active").setContentIntent(p).setOngoing(true).build());
     }
     private void render() {
-        SharedPreferences prefs = getSharedPreferences(PREFS, 0);
         if (!permitted(this) || !prefs.getBoolean("enabled",false)) {
             hide(); stopSelf(); return;
         }
-        Location l=lastFix;
+        Location l = lastFix;
         long age = l == null ? Long.MAX_VALUE :
                 (SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1000000;
-        if (prefs.getBoolean("auto_area", true)) offlineArea.poll(l, age);
-        if (l == null || !l.hasAccuracy()) { hide(); return; }
-        if(age<0 || age>3000) { hide(); return; }
+        boolean auto = prefs.getBoolean("auto_area", true);
+        boolean driving = l != null && l.hasSpeed() && l.getSpeed() >= 2.5 && age >= 0 && age <= 3000;
+        if (auto) offlineArea.poll(l, age);
+        if (l == null || !l.hasAccuracy()) {
+            noSign(l == null ? "No GPS position" : "GPS accuracy unavailable", driving);
+            return;
+        }
+        if (age < 0 || age > 3000) {
+            noSign("GPS position is stale", false);
+            return;
+        }
+        int limit;
         try {
-            boolean auto = prefs.getBoolean("auto_area", true);
             if (auto && l.getAccuracy() > 0 && l.getAccuracy() <= 50) {
                 online.request(l.getLatitude(), l.getLongitude());
             }
-            if (!l.hasBearing() || !l.hasSpeed()) { hide(); return; }
+            if (!l.hasSpeed() || !l.hasBearing()) {
+                noSign(!l.hasSpeed() ? "GPS speed unavailable" : "GPS direction unavailable", driving);
+                return;
+            }
             SignMatcher.Fix fix = new SignMatcher.Fix(l.getLatitude(), l.getLongitude(),
                     l.getBearing(), l.getSpeed(), l.getAccuracy(), age);
             boolean roadMode = prefs.getBoolean("road_mode", false);
-            int limit;
-            if (auto) {
-                limit = RoadMatcher.limitAt(fix, online.nearby(fix.lat, fix.lon));
-            } else if (roadMode) {
-                limit = RoadMatcher.limitAt(fix, roads.nearby(fix.lat, fix.lon));
+            if (auto || roadMode) {
+                String problem = RoadMatcher.fixProblem(fix);
+                if (problem != null) {
+                    noSign(problem, driving);
+                    return;
+                }
+                MapTile tile = auto ? MapTile.at(fix.lat, fix.lon) : null;
+                if (auto && (tile == null || !online.contains(tile.name))) {
+                    noSign("Current map cell is not stored offline", driving);
+                    return;
+                }
+                RoadMatcher.Match match = RoadMatcher.match(fix,
+                        auto ? online.nearby(fix.lat, fix.lon) : roads.nearby(fix.lat, fix.lon));
+                if (match.limit == 0) {
+                    noSign(match.reason, driving);
+                    return;
+                }
+                limit = match.limit;
             } else {
                 List<SignMatcher.Sign> candidates = store.nearby(fix.lat, fix.lon);
                 SignMatcher.Sign sign = SignMatcher.match(fix, candidates);
-                limit = sign == null ? 0 : sign.limit;
+                if (sign == null) {
+                    noSign("No matching point sign", driving);
+                    return;
+                }
+                limit = sign.limit;
             }
-            if (limit == 0) hide(); else show(limit);
-        } catch (RuntimeException e) { hide(); }
+        } catch (RuntimeException e) {
+            noSign("Could not read map data (" + e.getClass().getSimpleName() + ")", driving);
+            return;
+        }
+        try {
+            show(limit);
+            signStatus("Showing " + limit + " km/h", driving);
+        } catch (RuntimeException e) {
+            noSign("Android blocked the overlay (" + e.getClass().getSimpleName() + ")", driving);
+        }
     }
+
+    private void noSign(String reason, boolean driving) {
+        hide();
+        signStatus(reason, driving);
+    }
+
+    private void signStatus(String value, boolean driving) {
+        boolean mainChanged = !value.equals(prefs.getString(SIGN_STATUS, ""));
+        boolean driveChanged = driving && !value.equals(prefs.getString(DRIVE_STATUS, ""));
+        if (!mainChanged && !driveChanged) return;
+        SharedPreferences.Editor edit = prefs.edit();
+        if (mainChanged) edit.putString(SIGN_STATUS, value);
+        if (driveChanged) edit.putString(DRIVE_STATUS, value);
+        edit.apply();
+    }
+
     private void show(int limit) {
         SharedPreferences p=getSharedPreferences(PREFS,0);
         int size=SignView.clampSize(p.getInt("size", SignView.DEFAULT_SIZE_PX));
