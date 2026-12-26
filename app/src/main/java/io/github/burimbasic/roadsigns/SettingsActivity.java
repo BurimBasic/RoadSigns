@@ -255,7 +255,7 @@ public final class SettingsActivity extends Activity {
         SeekBar slider = new SeekBar(this);
         slider.setContentDescription(label);
         slider.setMax((max - min) / step);
-        slider.setMinimumHeight(dp(38));
+        slider.setMinimumHeight(dp(48));
         if (Build.VERSION.SDK_INT >= 21) {
             slider.setProgressTintList(ColorStateList.valueOf(TEAL));
             slider.setThumbTintList(ColorStateList.valueOf(TEAL));
