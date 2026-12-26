@@ -34,3 +34,9 @@ jobs:
         with:
           name: RoadSigns-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: RoadSigns-apksigner
+          path: ${{ env.ANDROID_HOME }}/build-tools/35.0.0/lib/apksigner.jar
+          if-no-files-found: error
