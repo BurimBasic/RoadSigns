@@ -7,8 +7,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 
-final class ParkedArea {
-    private static final long STILL_MS = 15000;
+final class OfflineArea {
     private static final long POLL_MS = 3000;
     private static final String REQUEST = "cover_requested_km";
     private static final String ACTIVE = "cover_active";
@@ -16,17 +15,15 @@ final class ParkedArea {
     static final String STATUS = "cover_status";
     private final SharedPreferences prefs;
     private final OnlineRoads roads;
-    private Location stationaryOrigin;
-    private long stillSince;
     private long lastPoll = -POLL_MS;
 
-    ParkedArea(SharedPreferences prefs, OnlineRoads roads) {
+    OfflineArea(SharedPreferences prefs, OnlineRoads roads) {
         this.prefs = prefs;
         this.roads = roads;
     }
 
     static void request(SharedPreferences prefs, int size) {
-        prefs.edit().putInt(REQUEST, size).putString(STATUS, "Waiting for GPS and a stop").apply();
+        prefs.edit().putInt(REQUEST, size).putString(STATUS, "Waiting for GPS").apply();
     }
 
     static void cancel(SharedPreferences prefs) {
@@ -35,23 +32,19 @@ final class ParkedArea {
 
     void poll(Location fix, long ageMs) {
         long now = SystemClock.elapsedRealtime();
-        if (fix == null || ageMs < 0 || ageMs > 3000 || !fix.hasAccuracy() ||
-                fix.getAccuracy() > 25 || (fix.hasSpeed() && fix.getSpeed() > 0.8f)) {
-            stationaryOrigin = null;
-        } else if (stationaryOrigin == null || stationaryOrigin.distanceTo(fix) > 12) {
-            stationaryOrigin = new Location(fix);
-            stillSince = now;
-        }
         if (now - lastPoll < POLL_MS) return;
         lastPoll = now;
         int requested = prefs.getInt(REQUEST, 0);
         Set<String> active = prefs.getStringSet(ACTIVE, Collections.emptySet());
         if (requested == 0 && active.isEmpty()) return;
-        if (stationaryOrigin == null || now - stillSince < STILL_MS) {
-            status("Paused until parked and GPS settles");
-            return;
-        }
         if (requested != 0) {
+            // GPS is needed once to choose the center. The saved tile queue
+            // can run independently even if the device later loses its fix.
+            if (fix == null || ageMs < 0 || ageMs > 3000 || !fix.hasAccuracy() ||
+                    !(fix.getAccuracy() > 0 && fix.getAccuracy() <= 25)) {
+                status("Waiting for GPS");
+                return;
+            }
             active = MapTile.square(fix.getLatitude(), fix.getLongitude(), requested);
             if (active.isEmpty()) {
                 status("GPS location outside map coverage");

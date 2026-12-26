@@ -18,7 +18,7 @@ public final class SettingsActivity extends Activity {
     private CheckBox autoArea;
     private TextView coverageStatus;
     private final SharedPreferences.OnSharedPreferenceChangeListener statusListener =
-            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key) || ParkedArea.STATUS.equals(key)) refresh(); };
+            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key) || OfflineArea.STATUS.equals(key)) refresh(); };
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs=getSharedPreferences(OverlayService.PREFS,0);
@@ -60,11 +60,11 @@ public final class SettingsActivity extends Activity {
                 .setItems(labels, (dialog, position) -> {
                     if (importing) return;
                     prefs.edit().putBoolean("auto_area", true).apply();
-                    ParkedArea.request(prefs, sizes[position]);
+                    OfflineArea.request(prefs, sizes[position]);
                     if (!prefs.getBoolean("enabled", false)) toggle();
                     refresh();
                 })
-                .setNeutralButton("Cancel download", (dialog, which) -> ParkedArea.cancel(prefs))
+                .setNeutralButton("Cancel download", (dialog, which) -> OfflineArea.cancel(prefs))
                 .setNegativeButton("Close", null).show();
     }
 
@@ -125,7 +125,7 @@ public final class SettingsActivity extends Activity {
         boolean auto = prefs.getBoolean("auto_area", true);
         if (autoArea.isChecked() != auto) autoArea.setChecked(auto);
         autoArea.setEnabled(!importing);
-        coverageStatus.setText(prefs.getString(ParkedArea.STATUS, ""));
+        coverageStatus.setText(prefs.getString(OfflineArea.STATUS, ""));
         boolean roadMode = prefs.getBoolean("road_mode", false);
         int count = prefs.getInt(roadMode ? "road_count" : "count", 0);
         if (status != null) status.setText(importing ? "Importing…" :
