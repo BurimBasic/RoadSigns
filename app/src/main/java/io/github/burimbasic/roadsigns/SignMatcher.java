@@ -28,9 +28,13 @@ public final class SignMatcher {
         return Math.abs(((a - b + 540) % 360) - 180);
     }
     public static Sign match(Fix fix, List<Sign> signs) {
+        return match(fix, signs, MAX_ACCURACY);
+    }
+
+    static Sign match(Fix fix, List<Sign> signs, double maxAccuracy) {
         if (!(fix.lat >= -90 && fix.lat <= 90 && fix.lon >= -180 && fix.lon <= 180 &&
               fix.heading >= 0 && fix.heading < 360 && fix.speed >= 2.5 &&
-              fix.accuracy > 0 && fix.accuracy <= MAX_ACCURACY && fix.ageMs >= 0 && fix.ageMs <= 3000)) return null;
+              fix.accuracy > 0 && fix.accuracy <= maxAccuracy && fix.ageMs >= 0 && fix.ageMs <= 3000)) return null;
         Sign best = null;
         double nearest = MAX_RANGE;
         for (Sign sign : signs) {

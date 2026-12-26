@@ -26,7 +26,7 @@ final class OverpassRoadParser {
             xml.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
         }
         xml.setInput(input, null);
-        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh\n");
+        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh,forward_no_overtaking,backward_no_overtaking,forward_weight_tenths,backward_weight_tenths\n");
         List<double[]> points = new ArrayList<>();
         Map<String, String> tags = new HashMap<>();
         boolean root = false;
@@ -54,7 +54,7 @@ final class OverpassRoadParser {
                 }
             } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "way".equals(name)) {
                 if ("yes".equals(tags.get("area"))) continue;
-                int[] limits = OsmLimits.forWay(tags);
+                RoadRules[] rules = RoadRules.forWay(tags);
                 for (int i = 1; i < points.size(); i++) {
                     double[] a = points.get(i - 1);
                     double[] b = points.get(i);
@@ -68,7 +68,9 @@ final class OverpassRoadParser {
                         double nextY = j == parts ? b[0] : a[0] + dy * j / parts;
                         double nextX = j == parts ? b[1] : a[1] + dx * j / parts;
                         writer.write(y + "," + x + "," + nextY + "," + nextX + ","
-                                + limits[0] + "," + limits[1] + "\n");
+                                + rules[0].speed + "," + rules[1].speed + "," +
+                                (rules[0].noOvertaking ? 1 : 0) + "," + (rules[1].noOvertaking ? 1 : 0) + "," +
+                                rules[0].weightTenths + "," + rules[1].weightTenths + "\n");
                         y = nextY;
                         x = nextX;
                     }

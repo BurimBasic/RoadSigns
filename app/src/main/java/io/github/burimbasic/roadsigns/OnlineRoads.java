@@ -49,7 +49,7 @@ final class OnlineRoads {
     }
 
     boolean contains(String name) {
-        return app.getDatabasePath(name).isFile();
+        return app.getDatabasePath(enriched(name)).isFile() || app.getDatabasePath(name).isFile();
     }
 
     boolean retryDue(String name) {
@@ -65,7 +65,7 @@ final class OnlineRoads {
     }
 
     void request(MapTile tile) {
-        if (contains(tile.name)) return;
+        if (app.getDatabasePath(enriched(tile.name)).isFile()) return;
         ConnectivityManager manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
         NetworkInfo network = manager == null ? null : manager.getActiveNetworkInfo();
         if (network == null || !network.isConnected()) return;
@@ -85,14 +85,19 @@ final class OnlineRoads {
 
     List<RoadMatcher.Segment> nearby(double lat, double lon) {
         MapTile tile = MapTile.at(lat, lon);
-        if (tile == null || !app.getDatabasePath(tile.name).isFile()) return Collections.emptyList();
-        if (!tile.name.equals(currentName)) {
+        if (tile == null || !contains(tile.name)) return Collections.emptyList();
+        String name = app.getDatabasePath(enriched(tile.name)).isFile() ? enriched(tile.name) : tile.name;
+        if (!name.equals(currentName)) {
             close();
-            current = new RoadStore(app, tile.name);
-            currentName = tile.name;
-            app.getDatabasePath(tile.name).setLastModified(System.currentTimeMillis());
+            current = new RoadStore(app, name);
+            currentName = name;
+            app.getDatabasePath(name).setLastModified(System.currentTimeMillis());
         }
         return current.nearby(lat, lon);
+    }
+
+    private static String enriched(String name) {
+        return "auto-road-v2-" + name.substring("auto-road-v1-".length());
     }
 
     void close() {
@@ -116,7 +121,8 @@ final class OnlineRoads {
 
     private void fetch(MapTile tile) {
         long retry = RETRY_MS;
-        String staging = tile.name + ".pending";
+        String targetName = enriched(tile.name);
+        String staging = targetName + ".pending";
         File csv = null;
         try {
             state("Downloading road area…");
@@ -127,7 +133,7 @@ final class OnlineRoads {
                 try (RoadStore store = new RoadStore(app, staging)) {
                     store.replace(new FileInputStream(csv), true);
                 }
-                File target = app.getDatabasePath(tile.name);
+                File target = app.getDatabasePath(targetName);
                 if (!app.getDatabasePath(staging).renameTo(target)) throw new IOException("Cache publish failed");
                 trim(target);
             } catch (IOException | RuntimeException e) {
@@ -152,11 +158,12 @@ final class OnlineRoads {
 
     private void trim(File latest) {
         File[] files = latest.getParentFile().listFiles((dir, name) ->
-                name.startsWith("auto-road-v1-") && name.endsWith(".db"));
+                (name.startsWith("auto-road-v1-") || name.startsWith("auto-road-v2-")) && name.endsWith(".db"));
         if (files == null || files.length <= CACHE_TILES) return;
         android.content.SharedPreferences prefs = app.getSharedPreferences(OverlayService.PREFS, 0);
         Set<String> keep = new HashSet<>(prefs.getStringSet("cover_active", Collections.emptySet()));
         keep.addAll(prefs.getStringSet("cover_ready", Collections.emptySet()));
+        for (String name : new HashSet<>(keep)) keep.add(enriched(name));
         Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
         int surplus = 0;
         for (File file : files) if (!keep.contains(file.getName())) surplus++;
@@ -233,7 +240,7 @@ final class OnlineRoads {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(35000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.1.10 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.2.0 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);

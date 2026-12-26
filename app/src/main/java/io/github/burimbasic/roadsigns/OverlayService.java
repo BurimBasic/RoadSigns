@@ -11,6 +11,9 @@ import java.util.List;
 
 public final class OverlayService extends Service implements LocationListener {
     static final String PREFS = "roadsigns";
+    static final String ACTION_PREVIEW = "io.github.burimbasic.roadsigns.PREVIEW";
+    static final String GPS_STATUS = "gps_status";
+    static final String GPS_THRESHOLD = "gps_threshold";
     static final String SIGN_STATUS = "sign_status";
     static final String DRIVE_STATUS = "last_drive_status";
     private SharedPreferences prefs;
@@ -24,6 +27,8 @@ public final class OverlayService extends Service implements LocationListener {
     private OfflineArea offlineArea;
     private WindowManager.LayoutParams layout;
     private Location lastFix;
+    private long previewUntil;
+    private boolean listening;
     private final Runnable tick = new Runnable() {
         public void run() { render(); handler.postDelayed(this,1000); }
     };
@@ -37,6 +42,14 @@ public final class OverlayService extends Service implements LocationListener {
         Intent i = new Intent(c,OverlayService.class);
         if (Build.VERSION.SDK_INT>=26) c.startForegroundService(i); else c.startService(i);
     }
+    static void startPreview(Context c) {
+        Intent intent = new Intent(c, OverlayService.class).setAction(ACTION_PREVIEW);
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(intent);
+        else c.startService(intent);
+    }
+    static int maxAccuracy(SharedPreferences prefs) {
+        return Math.max(5, Math.min(50, prefs.getInt(GPS_THRESHOLD, 10)));
+    }
     @Override public void onCreate() {
         super.onCreate();
         prefs = getSharedPreferences(PREFS, 0);
@@ -48,21 +61,37 @@ public final class OverlayService extends Service implements LocationListener {
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);
     }
     @Override public int onStartCommand(Intent intent,int flags,int id) {
-        if (!permitted(this) || !getSharedPreferences(PREFS,0).getBoolean("enabled",false)) {
-            stopSelf(); return START_NOT_STICKY;
+        boolean demo = intent != null && ACTION_PREVIEW.equals(intent.getAction());
+        boolean enabled = prefs.getBoolean("enabled", false);
+        if (!permitted(this) || (!enabled && !demo)) {
+            stopSelf();
+            return START_NOT_STICKY;
         }
         try {
             foreground();
-            gps.removeUpdates(this);
-            gps.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,this);
+            if (enabled && !listening) {
+                gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this);
+                listening = true;
+            }
+            if (demo) {
+                previewUntil = SystemClock.elapsedRealtime() + 5000;
+                handler.removeCallbacks(finishPreview);
+                handler.postDelayed(finishPreview, 5000);
+            }
             handler.removeCallbacks(tick);
             handler.post(tick);
         } catch (RuntimeException e) {
-            signStatus("Could not start GPS overlay (" + e.getClass().getSimpleName() + ")", false);
-            hide(); stopSelf(); return START_NOT_STICKY;
+            signStatus("Could not start overlay (" + e.getClass().getSimpleName() + ")", false);
+            hide();
+            stopSelf();
+            return START_NOT_STICKY;
         }
-        return START_STICKY;
+        return enabled ? START_STICKY : START_NOT_STICKY;
     }
+    private final Runnable finishPreview = () -> {
+        previewUntil = 0;
+        render();
+    };
     private void foreground() {
         NotificationManager nm = (NotificationManager)getSystemService(NOTIFICATION_SERVICE);
         Notification.Builder b;
@@ -76,12 +105,30 @@ public final class OverlayService extends Service implements LocationListener {
             .setContentText("GPS overlay active").setContentIntent(p).setOngoing(true).build());
     }
     private void render() {
-        if (!permitted(this) || !prefs.getBoolean("enabled",false)) {
-            hide(); stopSelf(); return;
+        boolean enabled = prefs.getBoolean("enabled", false);
+        boolean demo = SystemClock.elapsedRealtime() < previewUntil;
+        if (!permitted(this) || (!enabled && !demo)) {
+            hide();
+            stopSelf();
+            return;
         }
+        if (demo) {
+            try {
+                show(RoadRules.SAMPLE, true);
+            } catch (RuntimeException e) {
+                signStatus("Android blocked the preview (" + e.getClass().getSimpleName() + ")", false);
+            }
+        }
+        if (!enabled) return;
         Location l = lastFix;
         long age = l == null ? Long.MAX_VALUE :
                 (SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos()) / 1000000;
+        String gpsStatus = l == null ? "Waiting for GPS" : !l.hasAccuracy()
+                ? "Accuracy unavailable" : "±" + Math.round(l.getAccuracy()) + " m"
+                        + (age < 0 || age > 3000 ? " · stale" : "");
+        if (!gpsStatus.equals(prefs.getString(GPS_STATUS, ""))) {
+            prefs.edit().putString(GPS_STATUS, gpsStatus).apply();
+        }
         boolean auto = prefs.getBoolean("auto_area", true);
         boolean driving = l != null && l.hasSpeed() && l.getSpeed() >= 2.5 && age >= 0 && age <= 3000;
         if (auto) offlineArea.poll(l, age);
@@ -93,7 +140,8 @@ public final class OverlayService extends Service implements LocationListener {
             noSign("GPS position is stale", false);
             return;
         }
-        int limit;
+        RoadRules rules;
+        int maxAccuracy = maxAccuracy(prefs);
         try {
             if (auto && l.getAccuracy() > 0 && l.getAccuracy() <= 50) {
                 online.request(l.getLatitude(), l.getLongitude());
@@ -106,7 +154,7 @@ public final class OverlayService extends Service implements LocationListener {
                     l.getBearing(), l.getSpeed(), l.getAccuracy(), age);
             boolean roadMode = prefs.getBoolean("road_mode", false);
             if (auto || roadMode) {
-                String problem = RoadMatcher.fixProblem(fix);
+                String problem = RoadMatcher.fixProblem(fix, maxAccuracy);
                 if (problem != null) {
                     noSign(problem, driving);
                     return;
@@ -117,35 +165,37 @@ public final class OverlayService extends Service implements LocationListener {
                     return;
                 }
                 RoadMatcher.Match match = RoadMatcher.match(fix,
-                        auto ? online.nearby(fix.lat, fix.lon) : roads.nearby(fix.lat, fix.lon));
-                if (match.limit == 0) {
+                        auto ? online.nearby(fix.lat, fix.lon) : roads.nearby(fix.lat, fix.lon), maxAccuracy);
+                if (!match.rules.hasSigns()) {
                     noSign(match.reason, driving);
                     return;
                 }
-                limit = match.limit;
+                rules = match.rules;
             } else {
                 List<SignMatcher.Sign> candidates = store.nearby(fix.lat, fix.lon);
-                SignMatcher.Sign sign = SignMatcher.match(fix, candidates);
+                SignMatcher.Sign sign = SignMatcher.match(fix, candidates, maxAccuracy);
                 if (sign == null) {
                     noSign("No matching point sign", driving);
                     return;
                 }
-                limit = sign.limit;
+                rules = new RoadRules(sign.limit, false, 0);
             }
         } catch (RuntimeException e) {
             noSign("Could not read map data (" + e.getClass().getSimpleName() + ")", driving);
             return;
         }
         try {
-            show(limit);
-            signStatus("Showing " + limit + " km/h", driving);
+            if (!demo) show(rules, false);
+            int count = rules.signCount();
+            signStatus("Showing " + count + (count == 1 ? " sign" : " signs")
+                    + (rules.speed > 0 ? " · " + rules.speed + " km/h" : ""), driving);
         } catch (RuntimeException e) {
             noSign("Android blocked the overlay (" + e.getClass().getSimpleName() + ")", driving);
         }
     }
 
     private void noSign(String reason, boolean driving) {
-        hide();
+        if (SystemClock.elapsedRealtime() >= previewUntil) hide();
         signStatus(reason, driving);
     }
 
@@ -159,29 +209,42 @@ public final class OverlayService extends Service implements LocationListener {
         edit.apply();
     }
 
-    private void show(int limit) {
-        SharedPreferences p=getSharedPreferences(PREFS,0);
-        int size=SignView.clampSize(p.getInt("size", SignView.DEFAULT_SIZE_PX));
-        android.graphics.Point screen=new android.graphics.Point();
+    private void show(RoadRules rules, boolean demo) {
+        int count = rules.signCount();
+        int size = SignView.clampSize(prefs.getInt("size", SignView.DEFAULT_SIZE_PX));
+        android.graphics.Point screen = new android.graphics.Point();
         windows.getDefaultDisplay().getSize(screen);
-        if(view==null) {
-            view=new SignView(this);
-            layout=new WindowManager.LayoutParams(size,size,
-                Build.VERSION.SDK_INT>=26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_SYSTEM_ALERT,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT);
-            layout.gravity=Gravity.TOP|Gravity.LEFT;
-            position(p,size,screen);
-            try { windows.addView(view,layout); } catch(RuntimeException e) { view=null; throw e; }
-        } else {
-            position(p,size,screen); windows.updateViewLayout(view,layout);
+        while (size > 1 && (SignView.stripWidth(size, count) > screen.x
+                || size > screen.y)) {
+            size--;
         }
-        view.showLimit(limit);
-    }
-    private void position(SharedPreferences p,int size,android.graphics.Point screen) {
-        layout.width=size; layout.height=size;
-        layout.x=Math.max(0,screen.x-size)*p.getInt("x",100)/100;
-        layout.y=Math.max(0,screen.y-size)*p.getInt("y",0)/100;
+        int width = SignView.stripWidth(size, count);
+        int height = size;
+        int x = Math.max(0, screen.x - width) * Math.max(0, Math.min(100, prefs.getInt("x", 100))) / 100;
+        int y = Math.max(0, screen.y - size) * Math.max(0, Math.min(100, prefs.getInt("y", 0))) / 100;
+        if (view == null) {
+            SignView next = new SignView(this);
+            layout = new WindowManager.LayoutParams(width, height,
+                    Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                            : WindowManager.LayoutParams.TYPE_SYSTEM_ALERT,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                    PixelFormat.TRANSLUCENT);
+            layout.gravity = Gravity.TOP | Gravity.LEFT;
+            layout.x = x;
+            layout.y = y;
+            next.showSigns(rules, size, demo);
+            windows.addView(next, layout);
+            view = next;
+            return;
+        }
+        if (layout.width != width || layout.height != height || layout.x != x || layout.y != y) {
+            layout.width = width;
+            layout.height = height;
+            layout.x = x;
+            layout.y = y;
+            windows.updateViewLayout(view, layout);
+        }
+        view.showSigns(rules, size, demo);
     }
     private void hide() {
         if(view!=null) {
@@ -190,9 +253,9 @@ public final class OverlayService extends Service implements LocationListener {
         }
     }
     @Override public void onLocationChanged(Location location) { lastFix=location; render(); }
-    @Override public void onProviderDisabled(String provider) { lastFix=null; hide(); }
+    @Override public void onProviderDisabled(String provider) { lastFix=null; render(); }
     @Override public void onProviderEnabled(String provider) {}
-    @Override public void onStatusChanged(String provider,int status,Bundle extras) { if(status!=LocationProvider.AVAILABLE) { lastFix=null; hide(); } }
+    @Override public void onStatusChanged(String provider,int status,Bundle extras) { if(status!=LocationProvider.AVAILABLE) { lastFix=null; render(); } }
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onDestroy() {
         handler.removeCallbacksAndMessages(null); hide();

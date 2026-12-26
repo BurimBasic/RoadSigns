@@ -3,60 +3,211 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.os.*;
 import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
 
 public final class SettingsActivity extends Activity {
+    private static final int NAVY = 0xff172c38;
+    private static final int INK = 0xff21313a;
+    private static final int MUTED = 0xff465d65;
+    private static final int TEAL = 0xff00685c;
+    private static final int PAPER = 0xffedf2f2;
+    private static final String[] TABS = {"Status", "Overlay", "Maps"};
+
     private SharedPreferences prefs;
+    private LinearLayout content;
     private LinearLayout root;
-    private TextView status;
-    private SignView preview;
+    private ScrollView scroll;
+    private final LinearLayout[] pages = new LinearLayout[TABS.length];
+    private final Button[] tabs = new Button[TABS.length];
+    private int selectedTab;
+    private TextView status, coverageStatus, signStatus, gpsStatus, tuningGps, mapStatus;
     private Button toggle, importButton, roadImportButton;
     private boolean importing;
     private CheckBox autoArea;
-    private TextView coverageStatus;
-    private TextView signStatus;
-    private final SharedPreferences.OnSharedPreferenceChangeListener statusListener =
-            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key) || OfflineArea.STATUS.equals(key) || OverlayService.SIGN_STATUS.equals(key)
-                    || OverlayService.DRIVE_STATUS.equals(key)) refresh(); };
-    @Override public void onCreate(Bundle b) {
-        super.onCreate(b);
-        prefs=getSharedPreferences(OverlayService.PREFS,0);
-        ScrollView scroll=new ScrollView(this);
-        root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        int pad=16; root.setPadding(pad,pad,pad,pad); scroll.addView(root); setContentView(scroll);
-        TextView title=new TextView(this); title.setText(R.string.app_name); title.setTextSize(26); root.addView(title);
-        status=new TextView(this); root.addView(status);
-        toggle=button("Enable overlay",new View.OnClickListener(){ public void onClick(View v){toggle();}});
-        signStatus = new TextView(this);
-        root.addView(signStatus);
-        autoArea = new CheckBox(this);
-        autoArea.setText("Download road area automatically");
-        autoArea.setChecked(prefs.getBoolean("auto_area", true));
-        autoArea.setOnCheckedChangeListener((box, checked) -> {
-            prefs.edit().putBoolean("auto_area", checked).apply();
-            refresh();
-        });
-        root.addView(autoArea);
-        button("Prepare offline square", v -> chooseOfflineArea());
-        coverageStatus = new TextView(this);
-        root.addView(coverageStatus);
-        CheckBox boot=new CheckBox(this); boot.setText("Start after boot"); boot.setChecked(prefs.getBoolean("boot",false));
-        boot.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("boot",checked).apply()); root.addView(boot);
-        TextView demo=new TextView(this); demo.setText("Preview (sample only)"); root.addView(demo);
-        preview=new SignView(this); preview.showLimit(50);
-        int previewSize = SignView.clampSize(prefs.getInt("size", SignView.DEFAULT_SIZE_PX));
-        root.addView(preview, new LinearLayout.LayoutParams(previewSize, previewSize));
-        slider("Size (px)", "size", SignView.MIN_SIZE_PX, SignView.MAX_SIZE_PX, SignView.DEFAULT_SIZE_PX);
-        slider("Horizontal position (%)","x",0,100,100);
-        slider("Vertical position (%)","y",0,100,0);
-        importButton = button("Import point signs CSV", v -> pickCsv(2));
-        roadImportButton = button("Import road segments CSV", v -> pickCsv(3));
-        TextView note=new TextView(this);
-        note.setText("Automatic downloads send the map area bounds to VK Maps or Private.coffee. OpenStreetMap road data: © OpenStreetMap contributors (ODbL). Always follow actual road signs.");
-        root.addView(note); refresh();
+
+    private LocationManager locationManager;
+    private Location settingsFix;
+    private boolean settingsGpsSubscribed;
+    private final Handler uiHandler = new Handler();
+    private final Runnable gpsTick = new Runnable() {
+        public void run() {
+            showGps();
+            uiHandler.postDelayed(this, 1000);
+        }
+    };
+    private final LocationListener settingsGps = new LocationListener() {
+        @Override public void onLocationChanged(Location location) { settingsFix = location; showGps(); }
+        @Override public void onProviderDisabled(String provider) { settingsFix = null; showGps(); }
+        @Override public void onProviderEnabled(String provider) { }
+        @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
+    };
+    private final SharedPreferences.OnSharedPreferenceChangeListener statusListener = (settings, key) -> {
+        if ("auto_status".equals(key) || "auto_area".equals(key) || OfflineArea.STATUS.equals(key)
+                || OverlayService.SIGN_STATUS.equals(key) || OverlayService.DRIVE_STATUS.equals(key)
+                || OverlayService.GPS_STATUS.equals(key)) refresh();
+    };
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        prefs = getSharedPreferences(OverlayService.PREFS, 0);
+        locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
+        LinearLayout shell = column();
+        shell.setBackgroundColor(PAPER);
+        setContentView(shell);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(10), dp(20), dp(8));
+        header.setBackgroundColor(NAVY);
+        TextView title = label(getString(R.string.app_name), 25, Color.WHITE, true);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            header.addView(label("v" + version, 14, 0xffc7dcdf, false));
+        } catch (PackageManager.NameNotFoundException ignored) { }
+        shell.addView(header);
+
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setBackgroundColor(NAVY);
+        navigation.setPadding(dp(12), 0, dp(12), dp(6));
+        for (int i = 0; i < TABS.length; i++) {
+            final int index = i;
+            Button tab = new Button(this);
+            tab.setText(TABS[i]);
+            tab.setAllCaps(false);
+            tab.setTextSize(16);
+            tab.setOnClickListener(v -> selectTab(index));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1);
+            params.setMargins(dp(4), 0, dp(4), 0);
+            navigation.addView(tab, params);
+            tabs[i] = tab;
+        }
+        shell.addView(navigation);
+        scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        shell.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        for (int i = 0; i < pages.length; i++) {
+            pages[i] = column();
+            pages[i].setPadding(dp(16), dp(12), dp(16), dp(12));
+        }
+
+        content = pages[0];
+        card("Overlay");
+        status = body("");
+        toggle = button("Enable overlay", true, v -> toggle());
+        card("GPS and signs");
+        gpsStatus = body("");
+        signStatus = body("");
+        mapStatus = body("");
+        checkBox("Start after boot", "boot", false);
+
+        content = pages[1];
+        card("Sign appearance");
+        button("Preview on screen · 5 sec", true, v -> preview());
+        slider("Sign size", "size", SignView.MIN_SIZE_PX, SignView.MAX_SIZE_PX,
+                SignView.DEFAULT_SIZE_PX, 1, " px");
+        slider("Horizontal position", "x", 0, 100, 100, 1, "%");
+        slider("Vertical position", "y", 0, 100, 0, 1, "%");
+        card("GPS accuracy");
+        tuningGps = body("");
+        slider("Maximum GPS error", OverlayService.GPS_THRESHOLD, 5, 50, 10, 5, " m");
+
+        content = pages[2];
+        card("Offline maps");
+        autoArea = checkBox("Download road areas automatically", "auto_area", true);
+        coverageStatus = body("");
+        button("Prepare offline square", true, v -> chooseOfflineArea());
+        card("Import data");
+        importButton = button("Import point signs CSV", false, v -> pickCsv(2));
+        roadImportButton = button("Import road segments CSV", false, v -> pickCsv(3));
+        body("Automatic downloads send area bounds to VK Maps or Private.coffee. © OpenStreetMap contributors (ODbL).");
+
+        selectTab(state == null ? 0 : state.getInt("settings_tab"));
+        refresh();
+    }
+
+    private void selectTab(int index) {
+        if (scroll.getChildCount() > 0) scroll.removeAllViews();
+        LinearLayout page = pages[index];
+        scroll.addView(page);
+        scroll.scrollTo(0, 0);
+        selectedTab = index;
+        for (int i = 0; i < tabs.length; i++) {
+            tabs[i].setSelected(i == index);
+            tabs[i].setTextColor(i == index ? NAVY : 0xffe6f0f3);
+            tabs[i].setBackground(surface(i == index ? 0xffd0ece6 : 0xff294651));
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("settings_tab", selectedTab);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private GradientDrawable surface(int color) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(8));
+        return background;
+    }
+
+    private TextView label(String value, int size, int color, boolean bold) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextSize(size);
+        text.setTextColor(color);
+        if (bold) text.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return text;
+    }
+
+    private void card(String name) {
+        root = column();
+        root.setPadding(dp(14), dp(10), dp(14), dp(10));
+        root.setBackground(surface(Color.WHITE));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(10);
+        content.addView(root, params);
+        root.addView(label(name, 19, INK, true));
+    }
+
+    private TextView body(String value) {
+        TextView text = label(value, 16, MUTED, false);
+        text.setPadding(0, dp(4), 0, dp(4));
+        root.addView(text);
+        return text;
+    }
+
+    private CheckBox checkBox(String title, String key, boolean def) {
+        CheckBox box = new CheckBox(this);
+        box.setText(title);
+        box.setTextSize(16);
+        box.setTextColor(INK);
+        box.setMinHeight(dp(48));
+        box.setChecked(prefs.getBoolean(key, def));
+        box.setOnCheckedChangeListener((view, checked) -> prefs.edit().putBoolean(key, checked).apply());
+        root.addView(box);
+        return box;
     }
     private void chooseOfflineArea() {
         final int[] sizes = {5, 25, 50, 100};
@@ -84,71 +235,151 @@ public final class SettingsActivity extends Activity {
             Toast.makeText(this, "No file picker installed", Toast.LENGTH_LONG).show();
         }
     }
-    private Button button(String text,View.OnClickListener listener) {
-        Button b=new Button(this);b.setText(text);b.setOnClickListener(listener);root.addView(b);return b;
+    private Button button(String text, boolean primary, View.OnClickListener listener) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextSize(16);
+        button.setAllCaps(false);
+        button.setTextColor(primary ? Color.WHITE : INK);
+        button.setBackground(surface(primary ? TEAL : PAPER));
+        button.setMinHeight(dp(48));
+        button.setOnClickListener(listener);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(6);
+        root.addView(button, params);
+        return button;
     }
-    private void slider(String label,String key,int min,int max,int def) {
-        TextView value=new TextView(this); root.addView(value);
-        SeekBar s=new SeekBar(this); s.setMax(max-min);
-        int current=Math.max(min, Math.min(max, prefs.getInt(key, def)));
-        s.setProgress(current-min);value.setText(label+": "+current);root.addView(s);
-        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onStartTrackingTouch(SeekBar s){}
-            public void onStopTrackingTouch(SeekBar s){}
-            public void onProgressChanged(SeekBar s,int progress,boolean user) {
-                int n=min+progress; value.setText(label+": "+n);prefs.edit().putInt(key,n).apply();
-                if("size".equals(key)){preview.setLayoutParams(new LinearLayout.LayoutParams(n,n));}
+
+    private void slider(String label, String key, int min, int max, int def, int step, String unit) {
+        TextView value = body("");
+        SeekBar slider = new SeekBar(this);
+        slider.setContentDescription(label);
+        slider.setMax((max - min) / step);
+        slider.setMinimumHeight(dp(38));
+        if (Build.VERSION.SDK_INT >= 21) {
+            slider.setProgressTintList(ColorStateList.valueOf(TEAL));
+            slider.setThumbTintList(ColorStateList.valueOf(TEAL));
+        }
+        int current = Math.max(min, Math.min(max, prefs.getInt(key, def)));
+        slider.setProgress(Math.round((current - min) / (float) step));
+        value.setText(label + "  ·  " + current + unit);
+        root.addView(slider);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onStartTrackingTouch(SeekBar s) { }
+            public void onStopTrackingTouch(SeekBar s) { }
+            public void onProgressChanged(SeekBar s, int progress, boolean user) {
+                int next = min + progress * step;
+                value.setText(label + "  ·  " + next + unit);
+                if (user) prefs.edit().putInt(key, next).apply();
             }
         });
     }
+
+    private void preview() {
+        if (importing || !ensurePermissions()) return;
+        try {
+            OverlayService.startPreview(this);
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "Unable to start preview", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private boolean ensurePermissions() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION}, 1);
+            return false;
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "Overlay permission not available", Toast.LENGTH_LONG).show();
+            }
+            return false;
+        }
+        return true;
+    }
+
     private void toggle() {
         if(importing)return;
         if(prefs.getBoolean("enabled",false)){
             prefs.edit().putBoolean("enabled",false).apply();stopService(new Intent(this,OverlayService.class));refresh();return;
         }
-        if(Build.VERSION.SDK_INT>=23){
-            if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-                requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION},1);return;
-            }
-            if(!Settings.canDrawOverlays(this)){
-                try{startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));}
-                catch(ActivityNotFoundException e){Toast.makeText(this,"Overlay permission not available",Toast.LENGTH_LONG).show();}
-                return;
-            }
-        }
+        if (!ensurePermissions()) return;
         if(!prefs.getBoolean("auto_area",true) && prefs.getInt(prefs.getBoolean("road_mode",false) ? "road_count" : "count",0)==0){Toast.makeText(this,"Import an offline dataset first",Toast.LENGTH_LONG).show();return;}
         prefs.edit().putBoolean("enabled",true).apply();
         try { OverlayService.startIfEnabled(this); }
         catch(RuntimeException e){prefs.edit().putBoolean("enabled",false).apply();Toast.makeText(this,"Unable to start overlay",Toast.LENGTH_LONG).show();}
         refresh();
     }
-    private void refresh(){
-        boolean enabled=prefs.getBoolean("enabled",false);
-        if(toggle!=null){toggle.setText(enabled?"Disable overlay":"Enable overlay");toggle.setEnabled(!importing);}
-        if(importButton!=null)importButton.setEnabled(!importing);
-        if (roadImportButton != null) roadImportButton.setEnabled(!importing);
+    private void refresh() {
+        boolean enabled = prefs.getBoolean("enabled", false);
+        toggle.setText(enabled ? "Disable overlay" : "Enable overlay");
+        toggle.setEnabled(!importing);
+        importButton.setEnabled(!importing);
+        roadImportButton.setEnabled(!importing);
         boolean auto = prefs.getBoolean("auto_area", true);
         if (autoArea.isChecked() != auto) autoArea.setChecked(auto);
         autoArea.setEnabled(!importing);
-        coverageStatus.setText(prefs.getString(OfflineArea.STATUS, ""));
+
         String lastDrive = prefs.getString(OverlayService.DRIVE_STATUS, "");
         String live = prefs.getString(OverlayService.SIGN_STATUS, "Waiting for overlay service");
-        signStatus.setText((enabled ? "Sign: " + live : "Sign: overlay disabled") +
-                (lastDrive.isEmpty() || (enabled && lastDrive.equals(live))
-                        ? "" : "\nLast drive: " + lastDrive));
+        signStatus.setText((enabled ? live : "Overlay is off")
+                + (lastDrive.isEmpty() || (enabled && lastDrive.equals(live)) ? "" : "\nLast drive · " + lastDrive));
         boolean roadMode = prefs.getBoolean("road_mode", false);
         int count = prefs.getInt(roadMode ? "road_count" : "count", 0);
-        if (status != null) status.setText(importing ? "Importing…" :
-                "Overlay requested: " + (enabled ? "ON" : "OFF") + "  |  " +
-                (auto ? prefs.getString("auto_status", "Waiting for GPS and connection") :
-                        (roadMode ? "Road segments: " : "Point signs: ") + count));
+        String map = auto ? prefs.getString("auto_status", "Waiting for GPS and connection")
+                : (roadMode ? "Road segments · " : "Point signs · ") + count;
+        mapStatus.setText("Maps · " + map);
+        String coverage = prefs.getString(OfflineArea.STATUS, "");
+        coverageStatus.setText(coverage.isEmpty() ? map : map + "\n" + coverage);
+        status.setText(importing ? "Importing data…" : enabled ? "Enabled" : "Disabled");
+        showGps();
     }
-    @Override protected void onResume(){
+
+    private void showGps() {
+        String value = "Waiting for GPS";
+        Location location = settingsFix;
+        if (location != null) {
+            long age = (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1000000;
+            value = location.hasAccuracy() ? "±" + Math.round(location.getAccuracy()) + " m"
+                    + (age < 0 || age > 3000 ? " · stale" : "") : "Accuracy unavailable";
+        } else if (locationManager != null && !locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            value = "GPS is off";
+        }
+        gpsStatus.setText("GPS · " + value);
+        tuningGps.setText("Current GPS · " + value);
+    }
+
+    private void watchGps() {
+        if (settingsGpsSubscribed || locationManager == null) return;
+        try {
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, settingsGps);
+            settingsGpsSubscribed = true;
+        } catch (SecurityException ignored) {
+            // The overlay action can request permission on Android 6 and later.
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == 1) watchGps();
+    }
+
+    @Override protected void onResume() {
         super.onResume();
         prefs.registerOnSharedPreferenceChangeListener(statusListener);
+        watchGps();
+        uiHandler.post(gpsTick);
         refresh();
     }
-    @Override protected void onPause(){
+
+    @Override protected void onPause() {
+        uiHandler.removeCallbacks(gpsTick);
+        if (settingsGpsSubscribed) locationManager.removeUpdates(settingsGps);
+        settingsGpsSubscribed = false;
+        settingsFix = null;
         prefs.unregisterOnSharedPreferenceChangeListener(statusListener);
         super.onPause();
     }

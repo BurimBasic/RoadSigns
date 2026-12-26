@@ -22,17 +22,22 @@ final class RoadStore extends SQLiteOpenHelper {
     }
 
     RoadStore(Context context, String name) {
-        super(context, name, null, 1);
+        super(context, name, null, 2);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE roads(a REAL, b REAL, c REAL, d REAL, f INTEGER, r INTEGER,"
-                + " south REAL, north REAL, west REAL, east REAL)");
+                + " south REAL, north REAL, west REAL, east REAL,"
+                + " fo INTEGER NOT NULL DEFAULT 0, bo INTEGER NOT NULL DEFAULT 0,"
+                + " fw INTEGER NOT NULL DEFAULT 0, bw INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX roads_south ON roads(south)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
-        throw new IllegalStateException("Unsupported roads database migration");
+        if (from != 1 || to != 2) throw new IllegalStateException("Unsupported roads database migration");
+        for (String col : new String[]{"fo", "bo", "fw", "bw"}) {
+            db.execSQL("ALTER TABLE roads ADD COLUMN " + col + " INTEGER NOT NULL DEFAULT 0");
+        }
     }
 
     int replace(InputStream source) throws IOException {
@@ -44,10 +49,12 @@ final class RoadStore extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(source, "UTF-8"));
-             SQLiteStatement row = db.compileStatement("INSERT INTO roads VALUES (?,?,?,?,?,?,?,?,?,?)")) {
-            if (!"lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh".equals(reader.readLine())) {
-                throw new IOException("Invalid roads CSV header");
-            }
+             SQLiteStatement row = db.compileStatement("INSERT INTO roads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+            String header = reader.readLine();
+            String legacy = "lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh";
+            boolean extended = (legacy + ",forward_no_overtaking,backward_no_overtaking," +
+                    "forward_weight_tenths,backward_weight_tenths").equals(header);
+            if (!extended && !legacy.equals(header)) throw new IOException("Invalid roads CSV header");
             db.delete("roads", null, null);
             int count = 0;
             String line;
@@ -55,21 +62,28 @@ final class RoadStore extends SQLiteOpenHelper {
                 if (line.trim().isEmpty()) continue;
                 if (++count > 1000000) throw new IOException("Road database too large");
                 String[] columns = line.split(",", -1);
-                if (columns.length != 6) throw new IOException("Invalid roads CSV row " + count);
+                if (columns.length != (extended ? 10 : 6)) throw new IOException("Invalid roads CSV row " + count);
                 RoadMatcher.Segment s = new RoadMatcher.Segment(
                         Double.parseDouble(columns[0]), Double.parseDouble(columns[1]),
                         Double.parseDouble(columns[2]), Double.parseDouble(columns[3]),
-                        Integer.parseInt(columns[4]), Integer.parseInt(columns[5]));
+                        new RoadRules(Integer.parseInt(columns[4]), extended && readFlag(columns[6]),
+                                extended ? Integer.parseInt(columns[8]) : 0),
+                        new RoadRules(Integer.parseInt(columns[5]), extended && readFlag(columns[7]),
+                                extended ? Integer.parseInt(columns[9]) : 0));
                 row.bindDouble(1, s.latA);
                 row.bindDouble(2, s.lonA);
                 row.bindDouble(3, s.latB);
                 row.bindDouble(4, s.lonB);
-                row.bindLong(5, s.forward);
-                row.bindLong(6, s.backward);
+                row.bindLong(5, s.forward.speed);
+                row.bindLong(6, s.backward.speed);
                 row.bindDouble(7, Math.min(s.latA, s.latB));
                 row.bindDouble(8, Math.max(s.latA, s.latB));
                 row.bindDouble(9, Math.min(s.lonA, s.lonB));
                 row.bindDouble(10, Math.max(s.lonA, s.lonB));
+                row.bindLong(11, s.forward.noOvertaking ? 1 : 0);
+                row.bindLong(12, s.backward.noOvertaking ? 1 : 0);
+                row.bindLong(13, s.forward.weightTenths);
+                row.bindLong(14, s.backward.weightTenths);
                 row.executeInsert();
             }
             if (count == 0 && !allowEmpty) throw new IOException("Empty road database");
@@ -80,9 +94,15 @@ final class RoadStore extends SQLiteOpenHelper {
         }
     }
 
+    private static boolean readFlag(String value) throws IOException {
+        if ("0".equals(value)) return false;
+        if ("1".equals(value)) return true;
+        throw new IOException("Invalid no-overtaking flag");
+    }
+
     List<RoadMatcher.Segment> nearby(double lat, double lon) {
         if (Math.abs(lat) >= 89.9) return Collections.emptyList();
-        double latRadius = 0.00025;
+        double latRadius = 0.00057;
         double lonRadius = 0.00025 / Math.cos(Math.toRadians(lat));
         String[] params = {Double.toString(lat - latRadius - 0.01),
                 Double.toString(lat + latRadius), Double.toString(lat - latRadius),
@@ -90,14 +110,15 @@ final class RoadStore extends SQLiteOpenHelper {
                 Double.toString(lon + lonRadius - 360), Double.toString(lon - lonRadius - 360),
                 Double.toString(lon + lonRadius + 360), Double.toString(lon - lonRadius + 360)};
         List<RoadMatcher.Segment> result = new ArrayList<>();
-        String query = "SELECT a,b,c,d,f,r FROM roads WHERE south BETWEEN ? AND ? AND north>=?"
+        String query = "SELECT a,b,c,d,f,r,fo,bo,fw,bw FROM roads WHERE south BETWEEN ? AND ? AND north>=?"
                 + " AND ((west<=? AND east>=?) OR (west<=? AND east>=?) OR (west<=? AND east>=?))"
                 + " LIMIT " + (CANDIDATE_CAP + 1);
         try (Cursor rows = getReadableDatabase().rawQuery(query, params)) {
             while (rows.moveToNext()) {
                 if (result.size() == CANDIDATE_CAP) return Collections.emptyList();
                 result.add(new RoadMatcher.Segment(rows.getDouble(0), rows.getDouble(1),
-                        rows.getDouble(2), rows.getDouble(3), rows.getInt(4), rows.getInt(5)));
+                        rows.getDouble(2), rows.getDouble(3), new RoadRules(rows.getInt(4), rows.getInt(6) == 1, rows.getInt(8)),
+                        new RoadRules(rows.getInt(5), rows.getInt(7) == 1, rows.getInt(9))));
             }
         }
         return result;
