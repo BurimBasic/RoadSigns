@@ -17,6 +17,7 @@ public final class OverlayService extends Service implements LocationListener {
     private LocationManager gps;
     private SignStore store;
     private RoadStore roads;
+    private OnlineRoads online;
     private WindowManager.LayoutParams layout;
     private Location lastFix;
     private final Runnable tick = new Runnable() {
@@ -36,6 +37,7 @@ public final class OverlayService extends Service implements LocationListener {
         super.onCreate();
         store = new SignStore(this);
         roads = new RoadStore(this);
+        online = new OnlineRoads(this);
         windows = (WindowManager)getSystemService(WINDOW_SERVICE);
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);
     }
@@ -67,19 +69,27 @@ public final class OverlayService extends Service implements LocationListener {
             .setContentText("GPS overlay active").setContentIntent(p).setOngoing(true).build());
     }
     private void render() {
-        if (!permitted(this) || !getSharedPreferences(PREFS,0).getBoolean("enabled",false)) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, 0);
+        if (!permitted(this) || !prefs.getBoolean("enabled",false)) {
             hide(); stopSelf(); return;
         }
         Location l=lastFix;
-        if(l==null || !l.hasBearing() || !l.hasSpeed() || !l.hasAccuracy()) { hide(); return; }
+        if(l==null || !l.hasAccuracy()) { hide(); return; }
         long age=(SystemClock.elapsedRealtimeNanos()-l.getElapsedRealtimeNanos())/1000000;
         if(age<0 || age>3000) { hide(); return; }
         try {
+            boolean auto = prefs.getBoolean("auto_area", true);
+            if (auto && l.getAccuracy() > 0 && l.getAccuracy() <= 50) {
+                online.request(l.getLatitude(), l.getLongitude());
+            }
+            if (!l.hasBearing() || !l.hasSpeed()) { hide(); return; }
             SignMatcher.Fix fix = new SignMatcher.Fix(l.getLatitude(), l.getLongitude(),
                     l.getBearing(), l.getSpeed(), l.getAccuracy(), age);
-            boolean roadMode = getSharedPreferences(PREFS,0).getBoolean("road_mode", false);
+            boolean roadMode = prefs.getBoolean("road_mode", false);
             int limit;
-            if (roadMode) {
+            if (auto) {
+                limit = RoadMatcher.limitAt(fix, online.nearby(fix.lat, fix.lon));
+            } else if (roadMode) {
                 limit = RoadMatcher.limitAt(fix, roads.nearby(fix.lat, fix.lon));
             } else {
                 List<SignMatcher.Sign> candidates = store.nearby(fix.lat, fix.lon);
@@ -129,6 +139,7 @@ public final class OverlayService extends Service implements LocationListener {
         if(gps!=null) gps.removeUpdates(this);
         if(store!=null) store.close();
         if(roads!=null) roads.close();
+        if (online != null) online.close();
         stopForeground(true); super.onDestroy();
     }
 }

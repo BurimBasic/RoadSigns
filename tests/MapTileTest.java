@@ -1,0 +1,33 @@
+package io.github.burimbasic.roadsigns;
+
+import java.util.HashMap;
+import java.util.Map;
+
+public final class MapTileTest {
+    private static void check(boolean ok) {
+        if (!ok) throw new AssertionError();
+    }
+
+    public static void main(String[] args) {
+        MapTile tile = MapTile.at(55.2, 37.2);
+        check(tile.name.equals(MapTile.at(55.2001, 37.2001).name));
+        check(!tile.name.equals(MapTile.at(55.4, 37.4).name));
+        check(tile.south < 55.2 && tile.north > 55.2 && tile.west < 37.2 && tile.east > 37.2);
+        check(tile.query().contains("out geom("));
+        check(MapTile.at(30, 180).east == 180 && MapTile.at(30, -180).west == -180);
+        check(MapTile.at(Double.NaN, 0) == null && MapTile.at(88, 0) == null);
+        Map<String, String> tags = new HashMap<>();
+        tags.put("highway", "residential");
+        tags.put("maxspeed", "50");
+        tags.put("maxspeed:forward", "60 km/h");
+        int[] limits = OsmLimits.forWay(tags);
+        check(limits[0] == 60 && limits[1] == 50);
+        tags.put("oneway", "-1");
+        limits = OsmLimits.forWay(tags);
+        check(limits[0] == -1 && limits[1] == 50);
+        tags.put("maxspeed:conditional", "30 @ (wet)");
+        limits = OsmLimits.forWay(tags);
+        check(limits[0] == 0 && limits[1] == 0);
+        System.out.println("9 automatic-area assertions passed");
+    }
+}

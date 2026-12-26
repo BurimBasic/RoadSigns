@@ -1,0 +1,247 @@
+package io.github.burimbasic.roadsigns;
+
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.util.Xml;
+import org.xmlpull.v1.XmlPullParser;
+
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.zip.GZIPInputStream;
+
+final class OnlineRoads {
+    private static final int MAX_DOWNLOAD = 4 * 1024 * 1024;
+    private static final int MAX_XML = 12 * 1024 * 1024;
+    private static final int MAX_ROWS = 40000;
+    private static final int CACHE_TILES = 6;
+    private static final long RETRY_MS = 120000;
+    private static final String ENDPOINT = "https://overpass-api.de/api/interpreter";
+    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final Set<String> ACTIVE = new HashSet<>();
+    private static final Map<String, Long> RETRY = new LinkedHashMap<>();
+    private static long lastStart = -30000;
+    private final Context app;
+    private RoadStore current;
+    private String currentName;
+
+    OnlineRoads(Context context) {
+        app = context.getApplicationContext();
+    }
+
+    void request(double lat, double lon) {
+        MapTile tile = MapTile.at(lat, lon);
+        if (tile == null || app.getDatabasePath(tile.name).isFile()) return;
+        ConnectivityManager manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+        NetworkInfo network = manager == null ? null : manager.getActiveNetworkInfo();
+        if (network == null || !network.isConnected()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        synchronized (ACTIVE) {
+            Long retry = RETRY.get(tile.name);
+            if (!ACTIVE.isEmpty() || now - lastStart < 30000 || (retry != null && now < retry)) return;
+            ACTIVE.add(tile.name);
+            lastStart = now;
+        }
+        try {
+            WORKER.execute(() -> fetch(tile));
+        } catch (RuntimeException e) {
+            finish(tile, RETRY_MS);
+        }
+    }
+
+    List<RoadMatcher.Segment> nearby(double lat, double lon) {
+        MapTile tile = MapTile.at(lat, lon);
+        if (tile == null || !app.getDatabasePath(tile.name).isFile()) return Collections.emptyList();
+        if (!tile.name.equals(currentName)) {
+            close();
+            current = new RoadStore(app, tile.name);
+            currentName = tile.name;
+            app.getDatabasePath(tile.name).setLastModified(System.currentTimeMillis());
+        }
+        return current.nearby(lat, lon);
+    }
+
+    void close() {
+        if (current != null) current.close();
+        current = null;
+        currentName = null;
+    }
+
+    private void state(String value) {
+        app.getSharedPreferences(OverlayService.PREFS, 0).edit().putString("auto_status", value).apply();
+    }
+
+    private static void finish(MapTile tile, long retryMs) {
+        synchronized (ACTIVE) {
+            ACTIVE.remove(tile.name);
+            if (retryMs == 0) RETRY.remove(tile.name);
+            else RETRY.put(tile.name, android.os.SystemClock.elapsedRealtime() + retryMs);
+            if (RETRY.size() > 32) RETRY.remove(RETRY.keySet().iterator().next());
+        }
+    }
+
+    private void fetch(MapTile tile) {
+        long retry = RETRY_MS;
+        String staging = tile.name + ".pending";
+        File csv = null;
+        try {
+            state("Downloading road area…");
+            csv = File.createTempFile("roadsigns-area-", ".csv", app.getCacheDir());
+            download(tile, csv);
+            app.deleteDatabase(staging);
+            try (RoadStore store = new RoadStore(app, staging)) {
+                store.replace(new FileInputStream(csv), true);
+            }
+            File target = app.getDatabasePath(tile.name);
+            if (!app.getDatabasePath(staging).renameTo(target)) throw new IOException("Cache publish failed");
+            trim(target);
+            state("Area saved for offline use");
+            retry = 0;
+        } catch (HttpRetryException e) {
+            retry = 600000;
+            state("Map server busy; will retry");
+        } catch (javax.net.ssl.SSLException e) {
+            state("Secure map connection failed");
+        } catch (Exception e) {
+            state("Area download failed; will retry");
+        } finally {
+            if (csv != null) csv.delete();
+            app.deleteDatabase(staging);
+            finish(tile, retry);
+        }
+    }
+
+    private void trim(File latest) {
+        File[] files = latest.getParentFile().listFiles((dir, name) ->
+                name.startsWith("auto-road-v1-") && name.endsWith(".db"));
+        if (files == null || files.length <= CACHE_TILES) return;
+        Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        int surplus = files.length - CACHE_TILES;
+        for (File file : files) {
+            if (surplus == 0) break;
+            if (!file.equals(latest) && app.deleteDatabase(file.getName())) surplus--;
+        }
+    }
+
+    private static void download(MapTile tile, File csv) throws Exception {
+        String url = ENDPOINT + "?data=" + URLEncoder.encode(tile.query(), "UTF-8");
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
+        if (android.os.Build.VERSION.SDK_INT < 21) {
+            SSLContext tls = SSLContext.getInstance("TLSv1.2");
+            tls.init(null, null, null);
+            connection.setSSLSocketFactory(new KitKatTls(tls.getSocketFactory()));
+        }
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(35000);
+        connection.setRequestProperty("Accept-Encoding", "gzip");
+        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.1 (+https://github.com/BurimBasic/RoadSigns)");
+        try {
+            int code = connection.getResponseCode();
+            if (code == 429 || code == 504 || code == 503) throw new HttpRetryException("Map server busy", code);
+            if (code != 200 || connection.getContentLength() > MAX_DOWNLOAD) throw new IOException("Map response refused");
+            try (InputStream wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD);
+                 InputStream xml = new BoundedInput("gzip".equalsIgnoreCase(connection.getContentEncoding())
+                         ? new GZIPInputStream(wire) : wire, MAX_XML);
+                 BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(csv), "UTF-8"))) {
+                parse(xml, writer);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static void parse(InputStream input, BufferedWriter writer) throws Exception {
+        XmlPullParser xml = Xml.newPullParser();
+        xml.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
+        xml.setInput(input, null);
+        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh\n");
+        List<double[]> points = new ArrayList<>();
+        Map<String, String> tags = new HashMap<>();
+        boolean root = false;
+        int count = 0;
+        for (int type = xml.nextToken(); type != XmlPullParser.END_DOCUMENT; type = xml.nextToken()) {
+            if (type == XmlPullParser.DOCDECL) throw new IOException("Unexpected XML doctype");
+            String name = xml.getName();
+            if (type == XmlPullParser.START_TAG) {
+                if (xml.getDepth() == 1) {
+                    if (!"osm".equals(name)) throw new IOException("Unexpected map response");
+                    root = true;
+                } else if ("remark".equals(name) && xml.getDepth() == 2) {
+                    throw new IOException("Incomplete map response");
+                } else if ("way".equals(name) && xml.getDepth() == 2) {
+                    points.clear();
+                    tags.clear();
+                } else if (xml.getDepth() == 3 && "nd".equals(name)) {
+                    String lat = xml.getAttributeValue(null, "lat");
+                    String lon = xml.getAttributeValue(null, "lon");
+                    if (points.size() >= 10000) throw new IOException("Way geometry too large");
+                    points.add(lat == null || lon == null ? null :
+                            new double[]{Double.parseDouble(lat), Double.parseDouble(lon)});
+                } else if (xml.getDepth() == 3 && "tag".equals(name)) {
+                    tags.put(xml.getAttributeValue(null, "k"), xml.getAttributeValue(null, "v"));
+                }
+            } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "way".equals(name)) {
+                if ("yes".equals(tags.get("area"))) continue;
+                int[] limits = OsmLimits.forWay(tags);
+                for (int i = 1; i < points.size(); i++) {
+                    double[] a = points.get(i - 1);
+                    double[] b = points.get(i);
+                    if (a == null || b == null) continue;
+                    double dy = b[0] - a[0], dx = b[1] - a[1];
+                    if ((dx == 0 && dy == 0) || Math.abs(dx) >= 180) continue;
+                    int parts = (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 0.008);
+                    double y = a[0], x = a[1];
+                    for (int j = 1; j <= parts; j++) {
+                        if (++count > MAX_ROWS) throw new IOException("Map area too large");
+                        double nextY = j == parts ? b[0] : a[0] + dy * j / parts;
+                        double nextX = j == parts ? b[1] : a[1] + dx * j / parts;
+                        writer.write(y + "," + x + "," + nextY + "," + nextX + ","
+                                + limits[0] + "," + limits[1] + "\n");
+                        y = nextY;
+                        x = nextX;
+                    }
+                }
+            }
+        }
+        if (!root) throw new IOException("Missing map response");
+    }
+
+    private static final class BoundedInput extends FilterInputStream {
+        private int left;
+        BoundedInput(InputStream stream, int limit) { super(stream); left = limit; }
+        @Override public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0 && --left < 0) throw new IOException("Map response too large");
+            return value;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, Math.min(len, left + 1));
+            if (n > 0 && (left -= n) < 0) throw new IOException("Map response too large");
+            return n;
+        }
+    }
+
+    private static final class KitKatTls extends SSLSocketFactory {
+        private final SSLSocketFactory delegate;
+        KitKatTls(SSLSocketFactory delegate) { this.delegate = delegate; }
+        private Socket tls(Socket socket) {
+            ((SSLSocket) socket).setEnabledProtocols(new String[]{"TLSv1.2"});
+            return socket;
+        }
+        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
+        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
+        @Override public Socket createSocket() throws IOException { return tls(delegate.createSocket()); }
+        @Override public Socket createSocket(Socket s, String h, int p, boolean close) throws IOException { return tls(delegate.createSocket(s, h, p, close)); }
+        @Override public Socket createSocket(String h, int p) throws IOException { return tls(delegate.createSocket(h, p)); }
+        @Override public Socket createSocket(String h, int p, InetAddress a, int q) throws IOException { return tls(delegate.createSocket(h, p, a, q)); }
+        @Override public Socket createSocket(InetAddress h, int p) throws IOException { return tls(delegate.createSocket(h, p)); }
+        @Override public Socket createSocket(InetAddress h, int p, InetAddress a, int q) throws IOException { return tls(delegate.createSocket(h, p, a, q)); }
+    }
+}

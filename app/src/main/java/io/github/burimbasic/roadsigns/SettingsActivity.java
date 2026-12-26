@@ -15,6 +15,9 @@ public final class SettingsActivity extends Activity {
     private SignView preview;
     private Button toggle, importButton, roadImportButton;
     private boolean importing;
+    private CheckBox autoArea;
+    private final SharedPreferences.OnSharedPreferenceChangeListener statusListener =
+            (settings, key) -> { if ("auto_status".equals(key) || "auto_area".equals(key)) refresh(); };
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs=getSharedPreferences(OverlayService.PREFS,0);
@@ -24,6 +27,14 @@ public final class SettingsActivity extends Activity {
         TextView title=new TextView(this); title.setText("RoadSigns"); title.setTextSize(26); root.addView(title);
         status=new TextView(this); root.addView(status);
         toggle=button("Enable overlay",new View.OnClickListener(){ public void onClick(View v){toggle();}});
+        autoArea = new CheckBox(this);
+        autoArea.setText("Download road area automatically");
+        autoArea.setChecked(prefs.getBoolean("auto_area", true));
+        autoArea.setOnCheckedChangeListener((box, checked) -> {
+            prefs.edit().putBoolean("auto_area", checked).apply();
+            refresh();
+        });
+        root.addView(autoArea);
         CheckBox boot=new CheckBox(this); boot.setText("Start after boot"); boot.setChecked(prefs.getBoolean("boot",false));
         boot.setOnCheckedChangeListener((b1,checked)->prefs.edit().putBoolean("boot",checked).apply()); root.addView(boot);
         TextView demo=new TextView(this); demo.setText("Preview (sample only)"); root.addView(demo);
@@ -35,7 +46,7 @@ public final class SettingsActivity extends Activity {
         importButton = button("Import point signs CSV", v -> pickCsv(2));
         roadImportButton = button("Import road segments CSV", v -> pickCsv(3));
         TextView note=new TextView(this);
-        note.setText("Uses the last successfully imported dataset. OpenStreetMap road data: © OpenStreetMap contributors (ODbL). Always follow actual road signs.");
+        note.setText("Automatic downloads send only the map area bounds to Overpass. OpenStreetMap road data: © OpenStreetMap contributors (ODbL). Always follow actual road signs.");
         root.addView(note); refresh();
     }
     private void pickCsv(int requestCode) {
@@ -81,7 +92,7 @@ public final class SettingsActivity extends Activity {
                 return;
             }
         }
-        if(prefs.getInt(prefs.getBoolean("road_mode",false) ? "road_count" : "count",0)==0){Toast.makeText(this,"Import an offline dataset first",Toast.LENGTH_LONG).show();return;}
+        if(!prefs.getBoolean("auto_area",true) && prefs.getInt(prefs.getBoolean("road_mode",false) ? "road_count" : "count",0)==0){Toast.makeText(this,"Import an offline dataset first",Toast.LENGTH_LONG).show();return;}
         prefs.edit().putBoolean("enabled",true).apply();
         try { OverlayService.startIfEnabled(this); }
         catch(RuntimeException e){prefs.edit().putBoolean("enabled",false).apply();Toast.makeText(this,"Unable to start overlay",Toast.LENGTH_LONG).show();}
@@ -92,13 +103,25 @@ public final class SettingsActivity extends Activity {
         if(toggle!=null){toggle.setText(enabled?"Disable overlay":"Enable overlay");toggle.setEnabled(!importing);}
         if(importButton!=null)importButton.setEnabled(!importing);
         if (roadImportButton != null) roadImportButton.setEnabled(!importing);
+        boolean auto = prefs.getBoolean("auto_area", true);
+        if (autoArea.isChecked() != auto) autoArea.setChecked(auto);
+        autoArea.setEnabled(!importing);
         boolean roadMode = prefs.getBoolean("road_mode", false);
         int count = prefs.getInt(roadMode ? "road_count" : "count", 0);
         if (status != null) status.setText(importing ? "Importing…" :
                 "Overlay requested: " + (enabled ? "ON" : "OFF") + "  |  " +
-                (roadMode ? "Road segments: " : "Point signs: ") + count);
+                (auto ? prefs.getString("auto_status", "Waiting for GPS and connection") :
+                        (roadMode ? "Road segments: " : "Point signs: ") + count));
     }
-    @Override protected void onResume(){super.onResume();refresh();}
+    @Override protected void onResume(){
+        super.onResume();
+        prefs.registerOnSharedPreferenceChangeListener(statusListener);
+        refresh();
+    }
+    @Override protected void onPause(){
+        prefs.unregisterOnSharedPreferenceChangeListener(statusListener);
+        super.onPause();
+    }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if((request!=2 && request!=3)||result!=RESULT_OK||data==null||data.getData()==null||importing)return;
@@ -121,7 +144,7 @@ public final class SettingsActivity extends Activity {
                     }
                 }
                 prefs.edit().putInt(roadMode ? "road_count" : "count", count)
-                        .putBoolean("road_mode", roadMode).apply();
+                        .putBoolean("road_mode", roadMode).putBoolean("auto_area", false).apply();
                 message = "Imported " + count + (roadMode ? " road segments" : " signs");
             } catch (Exception e) {
                 message = "Import failed; previous database retained";

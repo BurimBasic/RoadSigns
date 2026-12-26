@@ -18,7 +18,11 @@ final class RoadStore extends SQLiteOpenHelper {
     private static final int CANDIDATE_CAP = 500;
 
     RoadStore(Context context) {
-        super(context, "roads.db", null, 1);
+        this(context, "roads.db");
+    }
+
+    RoadStore(Context context, String name) {
+        super(context, name, null, 1);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -32,6 +36,10 @@ final class RoadStore extends SQLiteOpenHelper {
     }
 
     int replace(InputStream source) throws IOException {
+        return replace(source, false);
+    }
+
+    int replace(InputStream source, boolean allowEmpty) throws IOException {
         if (source == null) throw new IOException("Cannot read input");
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
@@ -64,7 +72,7 @@ final class RoadStore extends SQLiteOpenHelper {
                 row.bindDouble(10, Math.max(s.lonA, s.lonB));
                 row.executeInsert();
             }
-            if (count == 0) throw new IOException("Empty road database");
+            if (count == 0 && !allowEmpty) throw new IOException("Empty road database");
             db.setTransactionSuccessful();
             return count;
         } finally {
