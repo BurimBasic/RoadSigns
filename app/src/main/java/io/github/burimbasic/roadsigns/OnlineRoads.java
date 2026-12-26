@@ -28,7 +28,10 @@ final class OnlineRoads {
     private static final int MAX_ROWS = 40000;
     private static final int CACHE_TILES = 6;
     private static final long RETRY_MS = 120000;
-    private static final String ENDPOINT = "https://overpass-api.de/api/interpreter";
+    private static final String[] ENDPOINTS = {
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"
+    };
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final Set<String> ACTIVE = new HashSet<>();
     private static final Map<String, Long> RETRY = new LinkedHashMap<>();
@@ -120,22 +123,27 @@ final class OnlineRoads {
             state("Downloading road area…");
             csv = File.createTempFile("roadsigns-area-", ".csv", app.getCacheDir());
             download(tile, csv);
-            app.deleteDatabase(staging);
-            try (RoadStore store = new RoadStore(app, staging)) {
-                store.replace(new FileInputStream(csv), true);
+            try {
+                app.deleteDatabase(staging);
+                try (RoadStore store = new RoadStore(app, staging)) {
+                    store.replace(new FileInputStream(csv), true);
+                }
+                File target = app.getDatabasePath(tile.name);
+                if (!app.getDatabasePath(staging).renameTo(target)) throw new IOException("Cache publish failed");
+                trim(target);
+            } catch (IOException | RuntimeException e) {
+                throw new MapFailure("Could not save offline map", e);
             }
-            File target = app.getDatabasePath(tile.name);
-            if (!app.getDatabasePath(staging).renameTo(target)) throw new IOException("Cache publish failed");
-            trim(target);
             state("Area saved for offline use");
             retry = 0;
         } catch (HttpRetryException e) {
             retry = 600000;
             state("Map server busy; will retry");
-        } catch (javax.net.ssl.SSLException e) {
-            state(describeTlsFailure(e));
+        } catch (MapFailure e) {
+            state(e.getMessage() + "; will retry");
         } catch (Exception e) {
-            state("Area download failed; will retry");
+            Log.w("RoadSigns", "Offline map failure: " + e.getClass().getSimpleName());
+            state("Map preparation failed (" + e.getClass().getSimpleName() + "); will retry");
         } finally {
             if (csv != null) csv.delete();
             app.deleteDatabase(staging);
@@ -177,37 +185,79 @@ final class OnlineRoads {
     }
 
     private void download(MapTile tile, File csv) throws Exception {
-        String url = ENDPOINT + "?data=" + URLEncoder.encode(tile.query(), "UTF-8");
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
-        if (android.os.Build.VERSION.SDK_INT < 21) {
-            SSLContext tls;
-            boolean bundled = Conscrypt.isAvailable();
-            if (bundled) {
-                tls = SSLContext.getInstance("TLS", Conscrypt.newProvider());
-            } else {
-                tls = SSLContext.getInstance("TLSv1.2");
-                Log.w("RoadSigns", "Bundled map TLS provider unavailable; using platform TLS");
+        byte[] body = ("data=" + URLEncoder.encode(tile.query(), "UTF-8")).getBytes("UTF-8");
+        String[] failures = new String[ENDPOINTS.length];
+        int busy = 0;
+        for (int i = 0; i < ENDPOINTS.length; i++) {
+            try {
+                downloadFrom(ENDPOINTS[i], body, csv);
+                return;
+            } catch (HttpRetryException e) {
+                busy++;
+                failures[i] = "HTTP " + e.responseCode();
+            } catch (javax.net.ssl.SSLException e) {
+                failures[i] = describeTlsFailure(e);
+            } catch (SocketTimeoutException e) {
+                failures[i] = "timeout";
+            } catch (UnknownHostException e) {
+                failures[i] = "DNS lookup failed";
+            } catch (MapFailure e) {
+                failures[i] = e.getMessage();
+            } catch (IOException e) {
+                failures[i] = "network error (" + e.getClass().getSimpleName() + ")";
             }
-            try (InputStream x1 = app.getResources().openRawResource(R.raw.isrg_root_x1);
-                 InputStream x2 = app.getResources().openRawResource(R.raw.isrg_root_x2)) {
-                tls.init(null, new TrustManager[]{MapTrust.create(x1, x2)}, null);
-            }
-            connection.setSSLSocketFactory(bundled ? tls.getSocketFactory() : new KitKatTls(tls.getSocketFactory()));
+            Log.w("RoadSigns", "Map source " + (i + 1) + ": " + failures[i]);
         }
-        connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(15000);
-        connection.setReadTimeout(35000);
-        connection.setRequestProperty("Accept-Encoding", "gzip");
-        connection.setRequestProperty("User-Agent", "RoadSigns/0.1.6 (+https://github.com/BurimBasic/RoadSigns)");
+        if (busy == ENDPOINTS.length) throw new HttpRetryException("Map servers busy", 503);
+        throw new MapFailure("Maps: " + failures[0] + " / " + failures[1], null);
+    }
+
+    private void downloadFrom(String endpoint, byte[] body, File csv) throws Exception {
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(endpoint).openConnection();
         try {
+            if (android.os.Build.VERSION.SDK_INT < 21) {
+                SSLContext tls;
+                boolean bundled = Conscrypt.isAvailable();
+                if (bundled) {
+                    tls = SSLContext.getInstance("TLS", Conscrypt.newProvider());
+                } else {
+                    tls = SSLContext.getInstance("TLSv1.2");
+                    Log.w("RoadSigns", "Bundled map TLS provider unavailable; using platform TLS");
+                }
+                try (InputStream x1 = app.getResources().openRawResource(R.raw.isrg_root_x1);
+                     InputStream x2 = app.getResources().openRawResource(R.raw.isrg_root_x2)) {
+                    tls.init(null, new TrustManager[]{MapTrust.create(x1, x2)}, null);
+                }
+                connection.setSSLSocketFactory(bundled ? tls.getSocketFactory() : new KitKatTls(tls.getSocketFactory()));
+            }
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(35000);
+            connection.setRequestProperty("Accept-Encoding", "gzip");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.1.7 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(body.length);
+            connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(body);
+            }
             int code = connection.getResponseCode();
             if (code == 429 || code == 504 || code == 503) throw new HttpRetryException("Map server busy", code);
-            if (code != 200 || connection.getContentLength() > MAX_DOWNLOAD) throw new IOException("Map response refused");
+            if (code != 200) throw new MapFailure("HTTP " + code, null);
+            if (connection.getContentLength() > MAX_DOWNLOAD) throw new MapFailure("map response too large", null);
             try (InputStream wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD);
                  InputStream xml = new BoundedInput("gzip".equalsIgnoreCase(connection.getContentEncoding())
                          ? new GZIPInputStream(wire) : wire, MAX_XML);
                  BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(csv), "UTF-8"))) {
-                parse(xml, writer);
+                try {
+                    parse(xml, writer);
+                } catch (IOException | org.xmlpull.v1.XmlPullParserException | IllegalArgumentException e) {
+                    if (e instanceof SocketTimeoutException) throw (SocketTimeoutException) e;
+                    if (e instanceof javax.net.ssl.SSLException) throw (javax.net.ssl.SSLException) e;
+                    Log.w("RoadSigns", "Map data failure: " + e.getClass().getSimpleName());
+                    throw new MapFailure("map response incomplete or invalid", e);
+                }
             }
         } finally {
             connection.disconnect();
@@ -268,6 +318,10 @@ final class OnlineRoads {
             }
         }
         if (!root) throw new IOException("Missing map response");
+    }
+
+    private static final class MapFailure extends IOException {
+        MapFailure(String message, Throwable cause) { super(message, cause); }
     }
 
     private static final class BoundedInput extends FilterInputStream {
