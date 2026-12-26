@@ -233,7 +233,7 @@ final class OnlineRoads {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(35000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.1.8 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.1.9 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);

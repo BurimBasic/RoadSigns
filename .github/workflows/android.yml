@@ -23,11 +23,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p /tmp/roadsigns-test
-          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{SignMatcher,RoadMatcher,MapTile,OsmLimits,MapTrust}.java tests/{SignMatcherTest,RoadMatcherTest,MapTileTest,MapTrustTest}.java
+          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{SignMatcher,RoadMatcher,MapTile,OsmLimits,MapTrust,OfflineGps}.java tests/{SignMatcherTest,RoadMatcherTest,MapTileTest,MapTrustTest,OfflineGpsTest}.java
           java -cp /tmp/roadsigns-test SignMatcherTest
           java -cp /tmp/roadsigns-test RoadMatcherTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTileTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTrustTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.OfflineGpsTest
           python3 -m unittest discover -s tests
       - name: Test large road cells with the legacy XML parser
         shell: bash

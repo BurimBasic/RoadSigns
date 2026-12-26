@@ -23,7 +23,7 @@ final class OfflineArea {
     }
 
     static void request(SharedPreferences prefs, int size) {
-        prefs.edit().putInt(REQUEST, size).putString(STATUS, "Waiting for GPS").apply();
+        prefs.edit().putInt(REQUEST, size).putString(STATUS, "Offline area: finding GPS position").apply();
     }
 
     static void cancel(SharedPreferences prefs) {
@@ -40,9 +40,10 @@ final class OfflineArea {
         if (requested != 0) {
             // GPS is needed once to choose the center. The saved tile queue
             // can run independently even if the device later loses its fix.
-            if (fix == null || ageMs < 0 || ageMs > 3000 || !fix.hasAccuracy() ||
-                    !(fix.getAccuracy() > 0 && fix.getAccuracy() <= 25)) {
-                status("Waiting for GPS");
+            String waiting = OfflineGps.waitingReason(fix != null, ageMs,
+                    fix != null && fix.hasAccuracy(), fix == null ? 0 : fix.getAccuracy());
+            if (waiting != null) {
+                status(waiting);
                 return;
             }
             active = MapTile.square(fix.getLatitude(), fix.getLongitude(), requested);
