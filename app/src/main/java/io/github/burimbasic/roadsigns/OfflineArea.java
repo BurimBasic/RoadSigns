@@ -10,8 +10,8 @@ import java.util.Set;
 final class OfflineArea {
     private static final long POLL_MS = 3000;
     private static final String REQUEST = "cover_requested_km";
-    private static final String ACTIVE = "cover_active";
-    private static final String READY = "cover_ready";
+    static final String ACTIVE = "cover_active";
+    static final String READY = "cover_ready";
     static final String STATUS = "cover_status";
     private final SharedPreferences prefs;
     private final OnlineRoads roads;
@@ -52,10 +52,6 @@ final class OfflineArea {
                 return;
             }
             prefs.edit().putStringSet(ACTIVE, new HashSet<>(active)).remove(REQUEST).apply();
-        }
-        if (!roads.canPrefetch()) {
-            status("Area paused: less than 128 MiB free");
-            return;
         }
         String next = null;
         int done = 0;

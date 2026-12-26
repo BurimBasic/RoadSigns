@@ -56,6 +56,7 @@ public final class OverlayService extends Service implements LocationListener {
         store = new SignStore(this);
         roads = new RoadStore(this);
         online = new OnlineRoads(this);
+        online.maintainCache();
         offlineArea = new OfflineArea(getSharedPreferences(PREFS, 0), online);
         windows = (WindowManager)getSystemService(WINDOW_SERVICE);
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);

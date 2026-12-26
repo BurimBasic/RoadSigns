@@ -33,6 +33,9 @@ public final class SettingsActivity extends Activity {
     private TextView status, coverageStatus, signStatus, gpsStatus, tuningGps, mapStatus;
     private Button toggle, importButton, roadImportButton;
     private boolean importing;
+    private OnlineRoads mapCache;
+    private TextView cacheStatus, downloadStatus;
+    private Button cacheLimit, unpinArea;
     private CheckBox autoArea;
 
     private LocationManager locationManager;
@@ -54,12 +57,15 @@ public final class SettingsActivity extends Activity {
     private final SharedPreferences.OnSharedPreferenceChangeListener statusListener = (settings, key) -> {
         if ("auto_status".equals(key) || "auto_area".equals(key) || OfflineArea.STATUS.equals(key)
                 || OverlayService.SIGN_STATUS.equals(key) || OverlayService.DRIVE_STATUS.equals(key)
-                || OverlayService.GPS_STATUS.equals(key)) refresh();
+                || OverlayService.GPS_STATUS.equals(key) || RoadCache.STATUS.equals(key) || RoadCache.LIMIT.equals(key)
+                || OnlineRoads.DOWNLOAD_PROGRESS.equals(key) || OnlineRoads.LAST_DOWNLOAD.equals(key)
+                || OfflineArea.READY.equals(key)) refresh();
     };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences(OverlayService.PREFS, 0);
+        mapCache = new OnlineRoads(this);
         locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
         LinearLayout shell = column();
         shell.setBackgroundColor(PAPER);
@@ -127,7 +133,12 @@ public final class SettingsActivity extends Activity {
         card("Offline maps");
         autoArea = checkBox("Download road areas automatically", "auto_area", true);
         coverageStatus = body("");
+        downloadStatus = body("");
         button("Prepare offline square", true, v -> chooseOfflineArea());
+        card("Map cache");
+        cacheStatus = body("");
+        cacheLimit = button("Cache limit", false, v -> chooseCacheLimit());
+        unpinArea = button("Release saved square", false, v -> releaseSavedSquare());
         card("Import data");
         importButton = button("Import point signs CSV", false, v -> pickCsv(2));
         roadImportButton = button("Import road segments CSV", false, v -> pickCsv(3));
@@ -143,6 +154,7 @@ public final class SettingsActivity extends Activity {
         scroll.addView(page);
         scroll.scrollTo(0, 0);
         selectedTab = index;
+        if (index == 2) mapCache.maintainCache();
         for (int i = 0; i < tabs.length; i++) {
             tabs[i].setSelected(i == index);
             tabs[i].setTextColor(i == index ? NAVY : 0xffe6f0f3);
@@ -209,6 +221,29 @@ public final class SettingsActivity extends Activity {
         root.addView(box);
         return box;
     }
+    private void chooseCacheLimit() {
+        int[] values = {64, 128, 256};
+        int current = RoadCache.limitMiB(prefs);
+        int selected = current == 64 ? 0 : current == 256 ? 2 : 1;
+        new AlertDialog.Builder(this).setTitle("Map cache limit")
+                .setSingleChoiceItems(new String[]{"64 MiB", "128 MiB", "256 MiB"}, selected, (dialog, position) -> {
+                    prefs.edit().putInt(RoadCache.LIMIT, values[position]).apply();
+                    mapCache.maintainCache();
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void releaseSavedSquare() {
+        new AlertDialog.Builder(this).setTitle("Release saved square?")
+                .setMessage("Its cells will stay in the cache until space is needed. After that, some roads may require a new download.")
+                .setPositiveButton("Release", (dialog, which) -> {
+                    prefs.edit().remove(OfflineArea.READY).putString(OfflineArea.STATUS, "").apply();
+                    mapCache.maintainCache();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
     private void chooseOfflineArea() {
         final int[] sizes = {5, 25, 50, 100};
         final String[] labels = {"5 × 5 km", "25 × 25 km", "50 × 50 km", "100 × 100 km"};
@@ -334,6 +369,14 @@ public final class SettingsActivity extends Activity {
         mapStatus.setText("Maps · " + map);
         String coverage = prefs.getString(OfflineArea.STATUS, "");
         coverageStatus.setText(coverage.isEmpty() ? map : map + "\n" + coverage);
+        String transfer = prefs.getString(OnlineRoads.DOWNLOAD_PROGRESS, "");
+        long lastBytes = prefs.getLong(OnlineRoads.LAST_DOWNLOAD, -1);
+        downloadStatus.setText(transfer.isEmpty() && lastBytes >= 0
+                ? "Last cell downloaded · " + RoadCache.formatBytes(lastBytes) : transfer);
+        downloadStatus.setVisibility(transfer.isEmpty() && lastBytes < 0 ? View.GONE : View.VISIBLE);
+        cacheStatus.setText(prefs.getString(RoadCache.STATUS, "Checking cache…"));
+        cacheLimit.setText("Cache limit · " + RoadCache.limitMiB(prefs) + " MiB");
+        unpinArea.setVisibility(prefs.contains(OfflineArea.READY) ? View.VISIBLE : View.GONE);
         status.setText(importing ? "Importing data…" : enabled ? "Enabled" : "Disabled");
         showGps();
     }

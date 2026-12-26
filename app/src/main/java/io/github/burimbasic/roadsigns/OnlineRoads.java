@@ -25,7 +25,8 @@ import java.util.zip.GZIPInputStream;
 final class OnlineRoads {
     private static final int MAX_DOWNLOAD = 4 * 1024 * 1024;
     private static final int MAX_XML = 32 * 1024 * 1024;
-    private static final int CACHE_TILES = 6;
+    static final String DOWNLOAD_PROGRESS = "road_download_progress";
+    static final String LAST_DOWNLOAD = "road_last_download_bytes";
     private static final long RETRY_MS = 120000;
     private static final String[] ENDPOINTS = {
             "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
@@ -36,11 +37,14 @@ final class OnlineRoads {
     private static final Map<String, Long> RETRY = new LinkedHashMap<>();
     private static long lastStart = -30000;
     private final Context app;
+    private final RoadCache cache;
+    private long nextProgress;
     private RoadStore current;
     private String currentName;
 
     OnlineRoads(Context context) {
         app = context.getApplicationContext();
+        cache = new RoadCache(app);
     }
 
     void request(double lat, double lon) {
@@ -53,7 +57,7 @@ final class OnlineRoads {
     }
 
     boolean containsCurrentData(String name) {
-        return app.getDatabasePath(enriched(name)).isFile();
+        return app.getDatabasePath(RoadCache.currentName(name)).isFile();
     }
 
     boolean retryDue(String name) {
@@ -63,9 +67,13 @@ final class OnlineRoads {
         }
     }
 
-    boolean canPrefetch() {
-        android.os.StatFs disk = new android.os.StatFs(app.getFilesDir().getAbsolutePath());
-        return disk.getAvailableBytes() >= 128L * 1024 * 1024;
+    void maintainCache() {
+        WORKER.execute(() -> {
+            synchronized (RoadCache.LOCK) {
+                cache.cleanStaging();
+                cache.makeRoom(0, 0, null);
+            }
+        });
     }
 
     void request(MapTile tile) {
@@ -88,26 +96,33 @@ final class OnlineRoads {
     }
 
     List<RoadMatcher.Segment> nearby(double lat, double lon) {
-        MapTile tile = MapTile.at(lat, lon);
-        if (tile == null || !contains(tile.name)) return Collections.emptyList();
-        String name = containsCurrentData(tile.name) ? enriched(tile.name) : tile.name;
-        if (!name.equals(currentName)) {
-            close();
-            current = new RoadStore(app, name);
-            currentName = name;
-            app.getDatabasePath(name).setLastModified(System.currentTimeMillis());
+        synchronized (RoadCache.LOCK) {
+            MapTile tile = MapTile.at(lat, lon);
+            if (tile == null || !contains(tile.name)) {
+                close();
+                return Collections.emptyList();
+            }
+            String name = containsCurrentData(tile.name) ? RoadCache.currentName(tile.name) : tile.name;
+            if (!name.equals(currentName)) {
+                close();
+                current = new RoadStore(app, name);
+                currentName = name;
+                RoadCache.OPEN.add(name);
+                app.getDatabasePath(name).setLastModified(System.currentTimeMillis());
+            }
+            return current.nearby(lat, lon);
         }
-        return current.nearby(lat, lon);
-    }
-
-    private static String enriched(String name) {
-        return "auto-road-v2-" + name.substring("auto-road-v1-".length());
     }
 
     void close() {
-        if (current != null) current.close();
-        current = null;
-        currentName = null;
+        synchronized (RoadCache.LOCK) {
+            if (current != null) {
+                current.close();
+                RoadCache.OPEN.remove(currentName);
+                current = null;
+                currentName = null;
+            }
+        }
     }
 
     private void state(String value) {
@@ -125,24 +140,45 @@ final class OnlineRoads {
 
     private void fetch(MapTile tile) {
         long retry = RETRY_MS;
-        String targetName = enriched(tile.name);
+        String targetName = RoadCache.currentName(tile.name);
         String staging = targetName + ".pending";
         File csv = null;
         try {
+            synchronized (RoadCache.LOCK) {
+                String blocked = cache.makeRoom(0, RoadCache.STAGING_SPACE, tile.name);
+                if (blocked != null) {
+                    state(blocked);
+                    return;
+                }
+            }
             state("Downloading road area…");
             csv = File.createTempFile("roadsigns-area-", ".csv", app.getCacheDir());
-            download(tile, csv);
+            long downloaded = download(tile, csv);
+            state("Saving road area…");
             try {
                 app.deleteDatabase(staging);
                 try (RoadStore store = new RoadStore(app, staging)) {
+                    store.getWritableDatabase().setMaximumSize(RoadCache.MAX_TILE_BYTES);
                     store.replace(new FileInputStream(csv), true);
                 }
-                File target = app.getDatabasePath(targetName);
-                if (!app.getDatabasePath(staging).renameTo(target)) throw new IOException("Cache publish failed");
-                trim(target);
+                synchronized (RoadCache.LOCK) {
+                    File pending = app.getDatabasePath(staging);
+                    String blocked = cache.makeRoom(pending.length(), 0, tile.name);
+                    if (blocked != null) {
+                        state(blocked);
+                        return;
+                    }
+                    File target = app.getDatabasePath(targetName);
+                    if (!pending.renameTo(target)) throw new IOException("Cache publish failed");
+                    // The newly published cell supersedes the older copy even
+                    // when the offline square pins this location.
+                    if (tile.name.equals(currentName)) close();
+                    cache.makeRoom(0, 0, null);
+                }
             } catch (IOException | RuntimeException e) {
                 throw new MapFailure("Could not save offline map", e);
             }
+            app.getSharedPreferences(OverlayService.PREFS, 0).edit().putLong(LAST_DOWNLOAD, downloaded).apply();
             state("Area saved for offline use");
             retry = 0;
         } catch (HttpRetryException e) {
@@ -156,25 +192,8 @@ final class OnlineRoads {
         } finally {
             if (csv != null) csv.delete();
             app.deleteDatabase(staging);
+            app.getSharedPreferences(OverlayService.PREFS, 0).edit().remove(DOWNLOAD_PROGRESS).apply();
             finish(tile, retry);
-        }
-    }
-
-    private void trim(File latest) {
-        File[] files = latest.getParentFile().listFiles((dir, name) ->
-                (name.startsWith("auto-road-v1-") || name.startsWith("auto-road-v2-")) && name.endsWith(".db"));
-        if (files == null || files.length <= CACHE_TILES) return;
-        android.content.SharedPreferences prefs = app.getSharedPreferences(OverlayService.PREFS, 0);
-        Set<String> keep = new HashSet<>(prefs.getStringSet("cover_active", Collections.emptySet()));
-        keep.addAll(prefs.getStringSet("cover_ready", Collections.emptySet()));
-        for (String name : new HashSet<>(keep)) keep.add(enriched(name));
-        Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-        int surplus = 0;
-        for (File file : files) if (!keep.contains(file.getName())) surplus++;
-        surplus -= CACHE_TILES;
-        for (File file : files) {
-            if (surplus <= 0) break;
-            if (!file.equals(latest) && !keep.contains(file.getName()) && app.deleteDatabase(file.getName())) surplus--;
         }
     }
 
@@ -194,14 +213,14 @@ final class OnlineRoads {
         return "Secure map connection failed (TLS)";
     }
 
-    private void download(MapTile tile, File csv) throws Exception {
+    private long download(MapTile tile, File csv) throws Exception {
         byte[] body = ("data=" + URLEncoder.encode(tile.query(), "UTF-8")).getBytes("UTF-8");
         String[] failures = new String[ENDPOINTS.length];
         int busy = 0;
         for (int i = 0; i < ENDPOINTS.length; i++) {
             try {
-                downloadFrom(ENDPOINTS[i], body, csv);
-                return;
+                nextProgress = 0;
+                return downloadFrom(ENDPOINTS[i], body, csv);
             } catch (HttpRetryException e) {
                 busy++;
                 failures[i] = "HTTP " + e.responseCode();
@@ -222,7 +241,7 @@ final class OnlineRoads {
         throw new MapFailure("Maps: " + failures[0] + " / " + failures[1], null);
     }
 
-    private void downloadFrom(String endpoint, byte[] body, File csv) throws Exception {
+    private long downloadFrom(String endpoint, byte[] body, File csv) throws Exception {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(endpoint).openConnection();
         try {
             if (android.os.Build.VERSION.SDK_INT < 21) {
@@ -244,7 +263,7 @@ final class OnlineRoads {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(35000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.2.0 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.2.1 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
@@ -255,8 +274,10 @@ final class OnlineRoads {
             int code = connection.getResponseCode();
             if (code == 429 || code == 504 || code == 503) throw new HttpRetryException("Map server busy", code);
             if (code != 200) throw new MapFailure("HTTP " + code, null);
-            if (connection.getContentLength() > MAX_DOWNLOAD) throw new MapFailure("map response too large", null);
-            try (InputStream wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD);
+            int total = connection.getContentLength();
+            if (total > MAX_DOWNLOAD) throw new MapFailure("map response too large", null);
+            progress(0, total);
+            try (BoundedInput wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD, read -> progress(read, total));
                  InputStream xml = new BoundedInput("gzip".equalsIgnoreCase(connection.getContentEncoding())
                          ? new GZIPInputStream(wire) : wire, MAX_XML);
                  BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(csv), "UTF-8"))) {
@@ -270,6 +291,7 @@ final class OnlineRoads {
                     Log.w("RoadSigns", "Map data failure: " + e.getClass().getSimpleName());
                     throw new MapFailure("map response incomplete or invalid", e);
                 }
+                return wire.readBytes();
             }
         } finally {
             connection.disconnect();
@@ -280,17 +302,52 @@ final class OnlineRoads {
         MapFailure(String message, Throwable cause) { super(message, cause); }
     }
 
+    private void progress(int read, int total) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now < nextProgress && read != total) return;
+        nextProgress = now + 500;
+        String display = "Downloaded · " + RoadCache.formatBytes(read)
+                + (total > 0 ? " / " + RoadCache.formatBytes(total) : "");
+        app.getSharedPreferences(OverlayService.PREFS, 0).edit().putString(DOWNLOAD_PROGRESS, display).apply();
+    }
+
+    private interface Progress {
+        void received(int bytes);
+    }
+
     private static final class BoundedInput extends FilterInputStream {
+        private final int limit;
+        private final Progress progress;
         private int left;
-        BoundedInput(InputStream stream, int limit) { super(stream); left = limit; }
+
+        BoundedInput(InputStream stream, int limit) {
+            this(stream, limit, null);
+        }
+
+        BoundedInput(InputStream stream, int limit, Progress progress) {
+            super(stream);
+            this.limit = limit;
+            this.left = limit;
+            this.progress = progress;
+        }
+
+        int readBytes() { return limit - left; }
+
+        private void received(int bytes) throws IOException {
+            left -= bytes;
+            if (left < 0) throw new IOException("Map response too large");
+            if (progress != null) progress.received(readBytes());
+        }
+
         @Override public int read() throws IOException {
             int value = super.read();
-            if (value >= 0 && --left < 0) throw new IOException("Map response too large");
+            if (value >= 0) received(1);
             return value;
         }
+
         @Override public int read(byte[] b, int off, int len) throws IOException {
             int n = super.read(b, off, Math.min(len, left + 1));
-            if (n > 0 && (left -= n) < 0) throw new IOException("Map response too large");
+            if (n > 0) received(n);
             return n;
         }
     }
