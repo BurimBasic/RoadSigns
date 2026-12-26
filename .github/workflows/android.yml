@@ -31,3 +31,27 @@ jobs:
         with:
           name: RoadSigns-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Prepare Helsinki USB pilot
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/native-overlay'
+        run: |
+          set -euo pipefail
+          mkdir -p pilot/avtoinstall
+          curl --fail --location --retry 2 --max-time 180 \
+            https://download.bbbike.org/osm/bbbike/Helsinki/Helsinki.osm.gz -o pilot/source.osm.gz
+          python3 tools/osm_to_roads.py pilot/source.osm.gz pilot/avtoinstall/RoadSigns-Helsinki.csv \
+            --bbox 60.12 24.78 60.30 25.18
+          cp app/build/outputs/apk/debug/app-debug.apk pilot/avtoinstall/RoadSigns.apk
+          printf '%s\n' 'OpenStreetMap contributors | ODbL | https://www.openstreetmap.org/copyright' \
+            'Source: https://download.bbbike.org/osm/bbbike/Helsinki/Helsinki.osm.gz' \
+            'Pilot bounds (south west north east): 60.12 24.78 60.30 25.18' \
+            'Install RoadSigns.apk, then choose Import road segments CSV and enable the overlay.' \
+            > pilot/avtoinstall/RoadSigns-DATA.txt
+          sha256sum pilot/source.osm.gz >> pilot/avtoinstall/RoadSigns-DATA.txt
+          cd pilot/avtoinstall
+          sha256sum RoadSigns.apk RoadSigns-Helsinki.csv RoadSigns-DATA.txt > RoadSigns-SHA256.txt
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/native-overlay'
+        with:
+          name: RoadSigns-Helsinki-USB
+          path: pilot/avtoinstall/
+          if-no-files-found: error

@@ -40,3 +40,15 @@ JDK 17, Gradle 8.9, Android SDK 35. `gradle :app:assembleDebug` или GitHub Ac
 - Проверка на Toyota Android 4.4.2, потребления памяти и ресурсов, размера APK.
 
 RoadSigns является вспомогательным приложением. Водитель должен руководствоваться фактическими знаками и дорожной обстановкой.
+
+### Пилотная флешка
+
+В артефакте `RoadSigns-Helsinki-USB` ветки разработки выдаются APK, CSV для Хельсинки и ближайших районов, сведения об источнике и SHA-256. Скопируйте содержимое артефакта в `avtoinstall` на флешке. После установки APK в RoadSigns выберите **Import road segments CSV**, откройте `RoadSigns-Helsinki.csv` и нажмите **Enable overlay**.
+
+Конвертер также принимает OSM XML в gzip и может ограничить участок прямоугольником:
+
+```sh
+python3 tools/osm_to_roads.py Helsinki.osm.gz RoadSigns-Helsinki.csv --bbox 60.12 24.78 60.30 25.18
+```
+
+В пилотную базу входят участки с обоими концами внутри указанных границ. Исходная выгрузка предоставлена [BBBike](https://download.bbbike.org/osm/bbbike/Helsinki/).

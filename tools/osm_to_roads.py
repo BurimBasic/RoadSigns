@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import gzip
 import math
 from pathlib import Path
 import re
@@ -47,7 +48,13 @@ def directional_limits(tags):
 
 
 def read_elements(path):
-    events = iter(ET.iterparse(path, events=("start", "end")))
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rb") as stream:
+        yield from read_stream(stream)
+
+
+def read_stream(stream):
+    events = iter(ET.iterparse(stream, events=("start", "end")))
     _, root = next(events)
     if root.tag != "osm":
         raise ValueError("Expected an OSM XML extract")
@@ -62,11 +69,14 @@ def read_elements(path):
         depth -= 1
 
 
-def write_segments(source, writer):
-    nodes = {
-        e.attrib["id"]: (float(e.attrib["lat"]), float(e.attrib["lon"]))
-        for e in read_elements(source) if e.tag == "node"
-    }
+def write_segments(source, writer, bbox=None):
+    nodes = {}
+    for element in read_elements(source):
+        if element.tag != "node":
+            continue
+        lat, lon = float(element.attrib["lat"]), float(element.attrib["lon"])
+        if bbox is None or (bbox[0] <= lat <= bbox[2] and bbox[1] <= lon <= bbox[3]):
+            nodes[element.attrib["id"]] = (lat, lon)
     count = 0
     for way in read_elements(source):
         if way.tag != "way":
@@ -96,9 +106,15 @@ def write_segments(source, writer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("osm", type=Path)
+    parser.add_argument("osm", type=Path, help="Local .osm or .osm.gz extract")
     parser.add_argument("csv", type=Path)
+    parser.add_argument("--bbox", nargs=4, type=float, metavar=("SOUTH", "WEST", "NORTH", "EAST"),
+                        help="Keep segments whose two endpoints are inside these bounds")
     args = parser.parse_args()
+    if args.bbox:
+        south, west, north, east = args.bbox
+        if not (-90 <= south < north <= 90 and -180 <= west < east <= 180):
+            parser.error("Expected valid south west north east bounds")
     if args.osm.resolve() == args.csv.resolve():
         parser.error("Input and output must be different files")
     temp = None
@@ -108,7 +124,7 @@ def main():
             temp = Path(output.name)
             writer = csv.writer(output, lineterminator="\n")
             writer.writerow(HEADER)
-            count = write_segments(args.osm, writer)
+            count = write_segments(args.osm, writer, args.bbox)
         temp.replace(args.csv)
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
         parser.exit(1, f"{error}\n")
