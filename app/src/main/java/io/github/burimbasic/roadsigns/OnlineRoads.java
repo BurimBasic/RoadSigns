@@ -28,13 +28,17 @@ final class OnlineRoads {
     static final String DOWNLOAD_PROGRESS = "road_download_progress";
     static final String LAST_DOWNLOAD = "road_last_download_bytes";
     private static final long RETRY_MS = 120000;
+    private static final long TIMEOUT_RETRY_MS = 30000;
+    private static final long RATE_LIMIT_MS = 600000;
     private static final String[] ENDPOINTS = {
             "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"
     };
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
     private static final Set<String> ACTIVE = new HashSet<>();
-    private static final Map<String, Long> RETRY = new LinkedHashMap<>();
+    private static final Map<String, Retry> RETRY = new LinkedHashMap<>();
+    // Only the single download worker reads and writes per-source cooldowns.
+    private static final long[] SOURCE_READY_AT = new long[ENDPOINTS.length];
     private static long lastStart = -30000;
     private final Context app;
     private final RoadCache cache;
@@ -45,11 +49,6 @@ final class OnlineRoads {
     OnlineRoads(Context context) {
         app = context.getApplicationContext();
         cache = new RoadCache(app);
-    }
-
-    void request(double lat, double lon) {
-        MapTile tile = MapTile.at(lat, lon);
-        if (tile != null) request(tile);
     }
 
     boolean contains(String name) {
@@ -66,8 +65,8 @@ final class OnlineRoads {
 
     boolean retryDue(String name) {
         synchronized (ACTIVE) {
-            Long retry = RETRY.get(name);
-            return retry == null || android.os.SystemClock.elapsedRealtime() >= retry;
+            Retry retry = RETRY.get(name);
+            return retry == null || android.os.SystemClock.elapsedRealtime() >= retry.at;
         }
     }
 
@@ -87,8 +86,8 @@ final class OnlineRoads {
         if (network == null || !network.isConnected()) return;
         long now = android.os.SystemClock.elapsedRealtime();
         synchronized (ACTIVE) {
-            Long retry = RETRY.get(tile.name);
-            if (!ACTIVE.isEmpty() || now - lastStart < 30000 || (retry != null && now < retry)) return;
+            Retry retry = RETRY.get(tile.name);
+            if (!ACTIVE.isEmpty() || now - lastStart < 30000 || (retry != null && now < retry.at)) return;
             ACTIVE.add(tile.name);
             lastStart = now;
         }
@@ -136,9 +135,15 @@ final class OnlineRoads {
     private static void finish(MapTile tile, long retryMs) {
         synchronized (ACTIVE) {
             ACTIVE.remove(tile.name);
-            if (retryMs == 0) RETRY.remove(tile.name);
-            else RETRY.put(tile.name, android.os.SystemClock.elapsedRealtime() + retryMs);
-            if (RETRY.size() > 32) RETRY.remove(RETRY.keySet().iterator().next());
+            Retry previous = RETRY.remove(tile.name);
+            if (retryMs != 0) {
+                int step = retryMs == TIMEOUT_RETRY_MS && previous != null
+                        ? Math.min(2, previous.timeoutStep + 1) : 0;
+                if (retryMs == TIMEOUT_RETRY_MS) retryMs <<= step;
+                else step = -1;
+                RETRY.put(tile.name, new Retry(android.os.SystemClock.elapsedRealtime() + retryMs, step));
+            }
+            if (RETRY.size() > 128) RETRY.remove(RETRY.keySet().iterator().next());
         }
     }
 
@@ -186,10 +191,8 @@ final class OnlineRoads {
             app.getSharedPreferences(OverlayService.PREFS, 0).edit().putLong(LAST_DOWNLOAD, downloaded).apply();
             state("Area saved for offline use");
             retry = 0;
-        } catch (HttpRetryException e) {
-            retry = 600000;
-            state("Map server busy; will retry");
         } catch (MapFailure e) {
+            retry = e.retryMs;
             state(e.getMessage() + "; will retry");
         } catch (Exception e) {
             Log.w("RoadSigns", "Offline map failure: " + e.getClass().getSimpleName());
@@ -221,18 +224,30 @@ final class OnlineRoads {
     private long download(MapTile tile, File csv) throws Exception {
         byte[] body = ("data=" + URLEncoder.encode(tile.query(), "UTF-8")).getBytes("UTF-8");
         String[] failures = new String[ENDPOINTS.length];
-        int busy = 0;
+        boolean timedOut = false;
+        long earliestSource = Long.MAX_VALUE;
         for (int i = 0; i < ENDPOINTS.length; i++) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now < SOURCE_READY_AT[i]) {
+                failures[i] = "server cooldown";
+                earliestSource = Math.min(earliestSource, SOURCE_READY_AT[i]);
+                continue;
+            }
             try {
                 nextProgress = 0;
                 return downloadFrom(ENDPOINTS[i], body, csv);
-            } catch (HttpRetryException e) {
-                busy++;
-                failures[i] = "HTTP " + e.responseCode();
+            } catch (SourceBusy e) {
+                failures[i] = "HTTP " + e.code;
+                timedOut |= e.code == 504 && e.retryAfter == 0;
+                if (e.retryAfter > 0) {
+                    SOURCE_READY_AT[i] = android.os.SystemClock.elapsedRealtime() + e.retryAfter;
+                    earliestSource = Math.min(earliestSource, SOURCE_READY_AT[i]);
+                }
             } catch (javax.net.ssl.SSLException e) {
                 failures[i] = describeTlsFailure(e);
             } catch (SocketTimeoutException e) {
                 failures[i] = "timeout";
+                timedOut = true;
             } catch (UnknownHostException e) {
                 failures[i] = "DNS lookup failed";
             } catch (MapFailure e) {
@@ -242,8 +257,12 @@ final class OnlineRoads {
             }
             Log.w("RoadSigns", "Map source " + (i + 1) + ": " + failures[i]);
         }
-        if (busy == ENDPOINTS.length) throw new HttpRetryException("Map servers busy", 503);
-        throw new MapFailure("Maps: " + failures[0] + " / " + failures[1], null);
+        boolean allCooling = true;
+        long now = android.os.SystemClock.elapsedRealtime();
+        for (long ready : SOURCE_READY_AT) allCooling &= ready > now;
+        long delay = allCooling ? Math.max(TIMEOUT_RETRY_MS + 1, earliestSource - now)
+                : timedOut ? TIMEOUT_RETRY_MS : RETRY_MS;
+        throw new MapFailure("Maps: " + failures[0] + " / " + failures[1], null, delay);
     }
 
     private long downloadFrom(String endpoint, byte[] body, File csv) throws Exception {
@@ -268,7 +287,7 @@ final class OnlineRoads {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(35000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.0 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.1 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
@@ -277,7 +296,9 @@ final class OnlineRoads {
                 output.write(body);
             }
             int code = connection.getResponseCode();
-            if (code == 429 || code == 504 || code == 503) throw new HttpRetryException("Map server busy", code);
+            if (code == 429 || code == 504 || code == 503) {
+                throw new SourceBusy(code, retryAfter(connection, code));
+            }
             if (code != 200) throw new MapFailure("HTTP " + code, null);
             int total = connection.getContentLength();
             if (total > MAX_DOWNLOAD) throw new MapFailure("map response too large", null);
@@ -321,8 +342,45 @@ final class OnlineRoads {
         }
     }
 
+    private static long retryAfter(HttpsURLConnection connection, int code) {
+        String header = connection.getHeaderField("Retry-After");
+        if (header != null) {
+            try {
+                long seconds = Long.parseLong(header);
+                if (seconds > 0 && seconds <= Long.MAX_VALUE / 2000) return seconds * 1000;
+            } catch (NumberFormatException ignored) {
+                long until = connection.getHeaderFieldDate("Retry-After", -1);
+                if (until > System.currentTimeMillis()) return until - System.currentTimeMillis();
+            }
+        }
+        return code == 429 ? RATE_LIMIT_MS : code == 503 ? RETRY_MS : 0;
+    }
+
+    private static final class SourceBusy extends IOException {
+        final int code;
+        final long retryAfter;
+        SourceBusy(int code, long retryAfter) {
+            this.code = code;
+            this.retryAfter = retryAfter;
+        }
+    }
+
+    private static final class Retry {
+        final long at;
+        final int timeoutStep;
+        Retry(long at, int timeoutStep) {
+            this.at = at;
+            this.timeoutStep = timeoutStep;
+        }
+    }
+
     private static final class MapFailure extends IOException {
-        MapFailure(String message, Throwable cause) { super(message, cause); }
+        final long retryMs;
+        MapFailure(String message, Throwable cause) { this(message, cause, RETRY_MS); }
+        MapFailure(String message, Throwable cause, long retryMs) {
+            super(message, cause);
+            this.retryMs = retryMs;
+        }
     }
 
     private void progress(int read, int total) {

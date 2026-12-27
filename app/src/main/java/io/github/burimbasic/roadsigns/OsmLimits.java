@@ -8,12 +8,7 @@ final class OsmLimits {
         String base = tags.get("maxspeed");
         int forward = speed(tags.containsKey("maxspeed:forward") ? tags.get("maxspeed:forward") : base, tags);
         int backward = speed(tags.containsKey("maxspeed:backward") ? tags.get("maxspeed:backward") : base, tags);
-        for (String key : tags.keySet()) {
-            if (key == null) continue;
-            if (key.startsWith("oneway:") || (key.startsWith("maxspeed:") &&
-                    !key.equals("maxspeed:forward") && !key.equals("maxspeed:backward") &&
-                    !key.equals("maxspeed:type") && !key.equals("maxspeed:advisory"))) return new int[]{0, 0};
-        }
+        if (hasVariableRule(tags)) return new int[]{0, 0};
         String one = tags.get("oneway");
         if (one == null && ("motorway".equals(tags.get("highway")) ||
                 "roundabout".equals(tags.get("junction")))) one = "yes";
@@ -59,6 +54,73 @@ final class OsmLimits {
         }
     }
 
+    static final int URBAN = 1, RURAL = 2;
+
+    static int mappedZone(Map<String, String> tags) {
+        int result = 0;
+        for (String key : new String[]{"zone:traffic", "source:maxspeed", "maxspeed:type", "maxspeed", "zone:maxspeed"}) {
+            String value = tags.get(key);
+            int next = "RU:urban".equals(value) || "RU:living_street".equals(value) ? URBAN
+                    : "RU:rural".equals(value) || "RU:motorway".equals(value) ? RURAL : 0;
+            if (next == 0) continue;
+            if (result != 0 && result != next) return 0;
+            result = next;
+        }
+        return result;
+    }
+
+    static boolean allowsDefault(Map<String, String> tags, String direction) {
+        if (tags.containsKey("maxspeed") || tags.containsKey("maxspeed:" + direction)
+                || tags.containsKey("zone:maxspeed") || tags.containsKey("maxspeed:type")) return false;
+        String source = tags.get("source:maxspeed");
+        String zone = tags.get("zone:traffic");
+        String country = tags.get("addr:country");
+        if (source != null && zoneLimit(source, tags) == 0 || zone != null && zoneLimit(zone, tags) == 0
+                || country != null && !"RU".equals(country)) return false;
+        return !hasVariableRule(tags);
+    }
+
+    private static boolean hasVariableRule(Map<String, String> tags) {
+        for (String key : tags.keySet()) {
+            if (key == null) continue;
+            if (key.startsWith("oneway:") || key.startsWith("maxspeed:") && !key.equals("maxspeed:forward")
+                    && !key.equals("maxspeed:backward") && !key.equals("maxspeed:type")
+                    && !key.equals("maxspeed:advisory")) return true;
+        }
+        return false;
+    }
+
+    static int defaultLimit(int zone, Map<String, String> tags) {
+        if (zone == URBAN) return zoneLimit("RU:urban", tags);
+        if (zone == RURAL) return zoneLimit("RU:rural", tags);
+        return 0;
+    }
+
+    static boolean cityBoundary(Map<String, String> node) {
+        return node != null && ("city_limit".equals(node.get("traffic_sign"))
+                || "RU:5.23.1".equals(node.get("traffic_sign")) || "RU:5.23.2".equals(node.get("traffic_sign"))
+                || "RU:5.24.1".equals(node.get("traffic_sign")) || "RU:5.24.2".equals(node.get("traffic_sign")));
+    }
+
+    static int zoneAfter(Map<String, String> node, String direction, boolean oneWay) {
+        if (!cityBoundary(node)) return 0;
+        String code = node.get("traffic_sign");
+        String color = node.get("colour:back");
+        if ("blue".equals(color) || ("city_limit".equals(code) && !"white".equals(color))) return 0;
+        String kind = node.get("city_limit");
+        if (code.startsWith("RU:5.23.")) kind = "begin";
+        if (code.startsWith("RU:5.24.")) kind = "end";
+        String applies = RoadRules.directionTag(node);
+        boolean matches = direction.equals(applies) || (applies == null && oneWay);
+        if ("begin".equals(kind)) return matches ? URBAN : 0;
+        if ("end".equals(kind)) return matches ? RURAL : 0;
+        if (kind == null || "both".equals(kind)) {
+            if (matches) return URBAN;
+            if ("forward".equals(applies) || "backward".equals(applies)) return RURAL;
+        }
+        return 0;
+    }
+
     private static boolean residentialZone(Map<String, String> tags) {
         return "living_street".equals(tags.get("highway")) || "yes".equals(tags.get("living_street"));
     }
@@ -78,25 +140,14 @@ final class OsmLimits {
             String specific = "maxspeed:" + direction;
             String declared = tags.containsKey(specific) ? tags.get(specific) : tags.get("maxspeed");
             boolean infer = base[dir].speed >= 0 && (declared == null || zoneLimit(declared, tags) > 0);
-            for (String key : tags.keySet()) {
-                if (key == null) continue;
-                if (key.startsWith("oneway:") || key.startsWith("maxspeed:") && !key.equals("maxspeed:forward")
-                        && !key.equals("maxspeed:backward") && !key.equals("maxspeed:type")
-                        && !key.equals("maxspeed:advisory")) infer = false;
-            }
+            infer &= !hasVariableRule(tags);
             int currentZone = 0;
             for (int step = 0; step < result.length; step++) {
                 int segment = forward ? step : result.length - step - 1;
                 Map<String, String> at = mappedNodes.get(nodes.get(forward ? segment : segment + 1));
                 int signLimit = 0;
                 if (infer && at != null) {
-                    String applies = RoadRules.directionTag(at);
-                    boolean matches = direction.equals(applies) || "both".equals(applies)
-                            || (applies == null && base[1 - dir].speed < 0);
-                    if (matches && "city_limit".equals(at.get("traffic_sign")) && "white".equals(at.get("colour:back"))) {
-                        if ("begin".equals(at.get("city_limit"))) currentZone = zoneLimit("RU:urban", tags);
-                        if ("end".equals(at.get("city_limit"))) currentZone = zoneLimit("RU:rural", tags);
-                    }
+                    if (cityBoundary(at)) currentZone = defaultLimit(zoneAfter(at, direction, base[1 - dir].speed < 0), tags);
                     // A point speed sign is used only after its node, through the next mapped node.
                     for (String code : RoadRules.pointSigns(at, direction, base[1 - dir].speed < 0)) {
                         if (code.startsWith("RU:3.24[") && code.endsWith("]"))

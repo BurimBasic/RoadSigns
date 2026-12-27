@@ -103,6 +103,12 @@ final class OverpassRoadParser {
                 String corridor = tags.get("ref");
                 if (corridor == null || corridor.isEmpty()) corridor = tags.get("name");
                 if (corridor == null) corridor = "";
+                String zoneRoad = corridor.isEmpty() ? "way:" + wayId : tags.get("highway") + ":" + corridor;
+                int mappedZone = OsmLimits.mappedZone(tags);
+                int urbanLimit = OsmLimits.defaultLimit(OsmLimits.URBAN, tags);
+                int ruralLimit = OsmLimits.defaultLimit(OsmLimits.RURAL, tags);
+                boolean fillForward = OsmLimits.allowsDefault(tags, "forward");
+                boolean fillBackward = OsmLimits.allowsDefault(tags, "backward");
                 for (String ref : new java.util.HashSet<>(refs)) {
                     if (signNodes.containsKey(ref)) {
                         roadside.markRoadNode(ref);
@@ -117,15 +123,28 @@ final class OverpassRoadParser {
                     double dy = b[0] - a[0], dx = b[1] - a[1];
                     if ((dx == 0 && dy == 0) || Math.abs(dx) >= 180) continue;
                     int parts = (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 0.008);
+                    String start = refs.get(i - 1), end = refs.get(i);
+                    Map<String, String> startNode = signNodes.get(start), endNode = signNodes.get(end);
+                    int startZone = OsmLimits.zoneAfter(startNode, "forward", rules[1].speed < 0);
+                    int endZone = OsmLimits.zoneAfter(endNode, "backward", rules[0].speed < 0);
+                    int zone = mappedZone != 0 ? mappedZone : startZone == 0 ? endZone
+                            : endZone == 0 || startZone == endZone ? startZone : 0;
                     double y = a[0], x = a[1];
                     for (int j = 1; j <= parts; j++) {
                         if (pieces.size() >= MAX_ROWS) throw new AreaLimitException("too many road segments");
                         double nextY = j == parts ? b[0] : a[0] + dy * j / parts;
                         double nextX = j == parts ? b[1] : a[1] + dx * j / parts;
                         roadside.offer(wayId, pieces.size(), y, x, nextY, nextX, segmentRules);
+                        String fromZone = j == 1
+                                ? OsmLimits.cityBoundary(startNode) ? null : start : wayId + ":" + i + ":" + j;
+                        String toZone = j == parts
+                                ? OsmLimits.cityBoundary(endNode) ? null : end : wayId + ":" + i + ":" + (j + 1);
+                        RoadZones.Edge context = new RoadZones.Edge(zoneRoad, fromZone, toZone,
+                                Piece.length(y, x, nextY, nextX), zone);
                         pieces.add(new Piece(y, x, nextY, nextX, segmentRules, wayId, corridor,
-                                j == parts ? refs.get(i) : null, j == 1 ? refs.get(i - 1) : null,
-                                i == points.size() - 1, i == 1));
+                                j == parts ? end : null, j == 1 ? start : null,
+                                i == points.size() - 1, i == 1, context,
+                                fillForward, fillBackward, urbanLimit, ruralLimit));
                         y = nextY;
                         x = nextX;
                     }
@@ -133,6 +152,9 @@ final class OverpassRoadParser {
             }
         }
         if (!root) throw new IOException("Missing map response");
+        List<RoadZones.Edge> context = new ArrayList<>(pieces.size());
+        for (Piece piece : pieces) context.add(piece.context);
+        int[] zones = RoadZones.resolve(context);
         if (!cameras.isEmpty()) {
             RoadCameras routes = new RoadCameras();
             for (Piece piece : pieces) routes.add(piece.cameraLeg());
@@ -141,6 +163,7 @@ final class OverpassRoadParser {
         Map<Integer, List<RoadsideSigns.Approach>> approaches = roadside.finish();
         for (int index = 0; index < pieces.size(); index++) {
             Piece p = pieces.get(index);
+            p.applyZone(zones[index]);
             List<String> f = pointSigns(signNodes, signWayCounts, p.end, p.last, "forward", p.rules[0], p.rules[1]);
             List<String> b = pointSigns(signNodes, signWayCounts, p.start, p.first, "backward", p.rules[1], p.rules[0]);
             count += p.write(writer, approaches.get(index), f, b);
@@ -167,22 +190,49 @@ final class OverpassRoadParser {
     private static List<String> pointSigns(Map<String, Map<String, String>> tags,
             Map<String, Integer> counts, String id, boolean endpoint, String direction,
             RoadRules rule, RoadRules other) {
-        if (id == null || rule.speed < 0 || !tags.containsKey(id)
-                || (endpoint && counts.get(id) != 1)) return Collections.emptyList();
-        return RoadRules.pointSigns(tags.get(id), direction, other.speed < 0);
+        Map<String, String> node = tags.get(id);
+        if (rule.speed < 0 || node == null) return Collections.emptyList();
+        boolean sharedEndpoint = endpoint && !Integer.valueOf(1).equals(counts.get(id));
+        if (!sharedEndpoint) return RoadRules.pointSigns(node, direction, other.speed < 0);
+        // Crossing nodes belong to every road geometry that actually runs through the crossing.
+        if ("crossing".equals(node.get("highway")) && RoadRules.directionTag(node) == null
+                && RoadRules.pointCodes(node).contains("RU:5.19.1")) return Collections.singletonList("RU:5.19.1");
+        return Collections.emptyList();
     }
 
     private static final class Piece {
         final double latA, lonA, latB, lonB;
-        final RoadRules[] rules;
+        RoadRules[] rules;
+        final RoadZones.Edge context;
+        final boolean fillForward, fillBackward;
+        final int urbanLimit, ruralLimit;
         final String way, corridor, end, start;
         final boolean last, first;
         RoadCameras.Leg cameraLeg;
 
         Piece(double latA, double lonA, double latB, double lonB, RoadRules[] rules,
-              String way, String corridor, String end, String start, boolean last, boolean first) {
+              String way, String corridor, String end, String start, boolean last, boolean first,
+              RoadZones.Edge context, boolean fillForward, boolean fillBackward, int urbanLimit, int ruralLimit) {
             this.latA = latA; this.lonA = lonA; this.latB = latB; this.lonB = lonB;
             this.rules = rules; this.way = way; this.corridor = corridor; this.end = end; this.start = start; this.last = last; this.first = first;
+            this.context = context;
+            this.fillForward = fillForward;
+            this.fillBackward = fillBackward;
+            this.urbanLimit = urbanLimit;
+            this.ruralLimit = ruralLimit;
+        }
+
+        void applyZone(int zone) {
+            if (zone == 0) return;
+            int limit = zone == OsmLimits.URBAN ? urbanLimit : ruralLimit;
+            RoadRules f = fillForward ? withDefault(rules[0], limit) : rules[0];
+            RoadRules b = fillBackward ? withDefault(rules[1], limit) : rules[1];
+            if (f != rules[0] || b != rules[1]) rules = new RoadRules[]{f, b};
+        }
+
+        private static RoadRules withDefault(RoadRules rule, int limit) {
+            return rule.speed == 0
+                    ? new RoadRules(limit, rule.noOvertaking, rule.weightTenths, rule.mapped) : rule;
         }
 
         RoadCameras.Leg cameraLeg() {

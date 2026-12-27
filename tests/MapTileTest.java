@@ -32,6 +32,16 @@ public final class MapTileTest {
         tags.put("maxspeed:conditional", "30 @ (wet)");
         limits = OsmLimits.forWay(tags);
         check(limits[0] == 0 && limits[1] == 0);
-        System.out.println("12 automatic-area assertions passed");
+        double lat = 55.2, lon = 37.2;
+        MapTile north = MapTile.at(lat + .045, lon), south = MapTile.at(lat - .045, lon);
+        check(tile.priority(lat, lon, 0) < north.priority(lat, lon, 0));
+        check(north.priority(lat, lon, 0) < south.priority(lat, lon, 0));
+        check(south.priority(lat, lon, 180) < north.priority(lat, lon, 180));
+        check(north.priority(lat, lon, Double.NaN) < MapTile.at(lat + .15, lon).priority(lat, lon, Double.NaN));
+        check(MapTile.nearby(lat, lon, 0).contains(north.name));
+        check(!MapTile.nearby(lat, lon, 0).contains(south.name));
+        check(MapTile.nearby(lat, lon, Double.NaN).contains(tile.name));
+        check(MapTile.nearby(30, 179.99, 90).contains(MapTile.at(30, -179.95).name));
+        System.out.println("Automatic area and GPS download ordering checks passed");
     }
 }

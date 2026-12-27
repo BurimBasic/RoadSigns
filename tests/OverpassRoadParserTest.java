@@ -21,6 +21,43 @@ public final class OverpassRoadParserTest {
         }
     }
 
+    private static String[] csv(String xml) throws Exception {
+        StringWriter result = new StringWriter();
+        try (BufferedWriter out = new BufferedWriter(result)) {
+            OverpassRoadParser.parse(new KXmlParser(),
+                    new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), out);
+        }
+        return result.toString().split("\n");
+    }
+
+    private static String street(int id, int from, int to, String name, String tags) {
+        return "<way id='" + id + "'><nd ref='" + from + "' lat='" + (55.7 + from / 1000.0) + "' lon='37.57'/>"
+                + "<nd ref='" + to + "' lat='" + (55.7 + to / 1000.0) + "' lon='37.57'/>"
+                + "<tag k='highway' v='tertiary'/><tag k='name' v='" + name + "'/>" + tags + "</way>";
+    }
+
+    private static void zoneAndCrossing() throws Exception {
+        String city = "<tag k='maxspeed' v='RU:urban'/>";
+        String country = "<tag k='source:maxspeed' v='RU:rural'/>";
+        String crossing = "<node id='2'><tag k='highway' v='crossing'/></node>";
+        String boundary = "<node id='3'><tag k='traffic_sign' v='city_limit'/><tag k='colour:back' v='white'/>"
+                + "<tag k='direction' v='backward'/></node>";
+        String[] result = csv("<osm>" + crossing + boundary + street(101, 1, 2, "Sosnovaya", city)
+                + street(102, 2, 3, "Sosnovaya", "") + street(103, 3, 4, "Sosnovaya", "")
+                + street(104, 2, 5, "Side street", "")
+                + street(105, 4, 6, "Sosnovaya", "<tag k='maxspeed:conditional' v='30 @ (wet)'/>")
+                + street(106, 6, 7, "Sosnovaya", "<tag k='maxspeed' v='40'/>") + "</osm>");
+        if (!result[1].split(",", -1)[12].equals("RU:5.19.1")
+                || !result[2].split(",", -1)[13].equals("RU:5.19.1"))
+            throw new AssertionError("Crosswalk missing at an OSM way split");
+        if (!result[2].contains(",60,60,") || !result[3].contains(",90,90,")
+                || !result[4].contains(",0,0,") || !result[5].contains(",0,0,") || !result[6].contains(",40,40,"))
+            throw new AssertionError("City regime crossed a boundary or overrode another limit");
+        result = csv("<osm>" + street(101, 1, 2, "Road", city) + street(102, 2, 3, "Road", "")
+                + street(103, 3, 4, "Road", country) + "</osm>");
+        if (!result[2].contains(",0,0,")) throw new AssertionError("Conflicting zones guessed");
+    }
+
     private static String roads(int count) {
         StringBuilder xml = new StringBuilder("<osm>");
         for (int i = 0; i < count; i++) {
@@ -31,6 +68,7 @@ public final class OverpassRoadParserTest {
     }
 
     public static void main(String[] args) throws Exception {
+        zoneAndCrossing();
         if (parse(roads(68835)) != 68835) throw new AssertionError("Dense cell lost segments");
         try {
             parse(roads(OverpassRoadParser.MAX_ROWS + 1));

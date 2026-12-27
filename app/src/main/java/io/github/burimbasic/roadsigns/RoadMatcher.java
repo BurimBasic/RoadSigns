@@ -127,17 +127,21 @@ public final class RoadMatcher {
             double distance = Math.hypot(ax + clamped * dx, ay + clamped * dy);
             if (distance > MAX_OFFSET + fix.accuracy) continue;
 
-            double alignment = (dx * headingEast + dy * headingNorth) / Math.sqrt(lengthSquared);
+            double length = Math.sqrt(lengthSquared);
+            // A nearby continuation ahead or behind is not an alternative road unless
+            // the GPS uncertainty actually reaches the end of that segment.
+            if (Math.abs(projection - clamped) * length > fix.accuracy) continue;
+            double alignment = (dx * headingEast + dy * headingNorth) / length;
             if (Math.abs(alignment) < headingThreshold) continue;
             RoadRules rules = alignment >= 0 ? segment.forward : segment.backward;
             if (rules.speed < 0) continue;
             boolean approach = projection >= 0 && projection <= 1
-                    && (alignment >= 0 ? 1 - projection : projection) * Math.sqrt(lengthSquared) <= 90;
+                    && (alignment >= 0 ? 1 - projection : projection) * length <= 90;
             boolean projects = projection >= 0 && projection <= 1;
             boolean onCandidate = projects && distance <= MAX_OFFSET;
             if (projects) {
                 CameraApproach path = alignment >= 0 ? segment.forwardCamera : segment.backwardCamera;
-                double meters = path == null ? 0 : path.distance + (alignment >= 0 ? 1 - projection : projection) * Math.sqrt(lengthSquared);
+                double meters = path == null ? 0 : path.distance + (alignment >= 0 ? 1 - projection : projection) * length;
                 cameras.add(meters > 0 && meters <= CameraApproach.MAX_METERS ? new CameraApproach(path.id, meters) : null);
                 cameraOffsets.add(distance);
             }

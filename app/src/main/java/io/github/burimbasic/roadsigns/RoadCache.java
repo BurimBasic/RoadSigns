@@ -23,7 +23,8 @@ final class RoadCache {
     private static final String PREVIOUS = "auto-road-v2-";
     private static final String SIGNS_V3 = "auto-road-v3-";
     private static final String SIGNS_V4 = "auto-road-v4-";
-    private static final String CURRENT = "auto-road-v5-";
+    private static final String CAMERAS_V5 = "auto-road-v5-";
+    private static final String CURRENT = "auto-road-v6-";
     private final Context app;
     private final SharedPreferences prefs;
 
@@ -54,6 +55,8 @@ final class RoadCache {
     String bestName(String legacy) {
         String current = currentName(legacy);
         if (app.getDatabasePath(current).isFile()) return current;
+        String v5 = CAMERAS_V5 + legacy.substring(LEGACY.length());
+        if (app.getDatabasePath(v5).isFile()) return v5;
         String v4 = SIGNS_V4 + legacy.substring(LEGACY.length());
         if (app.getDatabasePath(v4).isFile()) return v4;
         String v3 = SIGNS_V3 + legacy.substring(LEGACY.length());
@@ -63,7 +66,7 @@ final class RoadCache {
     }
 
     private static boolean isTile(String name) {
-        return (name.startsWith(LEGACY) || name.startsWith(PREVIOUS) || name.startsWith(SIGNS_V3) || name.startsWith(SIGNS_V4) || name.startsWith(CURRENT)) && name.endsWith(".db");
+        return (name.startsWith(LEGACY) || name.startsWith(PREVIOUS) || name.startsWith(SIGNS_V3) || name.startsWith(SIGNS_V4) || name.startsWith(CAMERAS_V5) || name.startsWith(CURRENT)) && name.endsWith(".db");
     }
 
     private File directory() {

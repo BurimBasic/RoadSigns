@@ -160,12 +160,7 @@ public final class OverlayService extends Service implements LocationListener {
         boolean fresh = l != null && age >= 0 && age <= 3000;
         double kmh = fresh && l.hasSpeed() ? l.getSpeed() * 3.6 : Double.NaN;
         boolean driving = kmh >= DriveDisplay.START_KMH;
-        if (auto) {
-            offlineArea.poll(l, age);
-            if (fresh && l.hasAccuracy() && l.getAccuracy() > 0 && l.getAccuracy() <= 50) {
-                online.request(l.getLatitude(), l.getLongitude());
-            }
-        }
+        if (auto) offlineArea.poll(l, age);
         long fixTime = fresh ? l.getElapsedRealtimeNanos() / 1000000 : 0;
         boolean active = driveDisplay.update(kmh, fixTime);
         if (!active) {

@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p /tmp/roadsigns-test
-          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{CameraApproach,RoadCameras,DriveDisplay,SignMatcher,RoadMatcher,RoadRules,MapTile,OsmLimits,MapTrust,OfflineGps}.java tests/{CameraApproachTest,DriveDisplayTest,SignMatcherTest,RoadMatcherTest,MapTileTest,MapTrustTest,OfflineGpsTest,RoadDiagnosticTest}.java
+          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{CameraApproach,RoadCameras,DriveDisplay,SignMatcher,RoadMatcher,RoadRules,RoadZones,MapTile,OsmLimits,MapTrust,OfflineGps}.java tests/{CameraApproachTest,DriveDisplayTest,SignMatcherTest,RoadMatcherTest,MapTileTest,MapTrustTest,OfflineGpsTest,RoadDiagnosticTest}.java
           java -cp /tmp/roadsigns-test SignMatcherTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.DriveDisplayTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.CameraApproachTest

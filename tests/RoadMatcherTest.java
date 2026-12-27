@@ -32,6 +32,8 @@ public final class RoadMatcherTest {
         expect("parallel untagged road", 0, 0, 1000, main, road(13, -60, 60, 0, 0));
         expect("same-speed parallel road", 50, 0, 1000, main, road(13, -60, 60, 50, 50));
         expect("outside corridor", 0, 0, 1000, road(13, -60, 60, 50, 50));
+        expect("untagged continuation still ahead", 50, 0, 1000, main, road(0, 12, 72, 0, 0));
+        expect("limit transition within GPS uncertainty", 0, 0, 1000, main, road(0, 3, 72, 40, 40));
         expect("stale fix", 0, 0, 4000, main);
     }
 }
