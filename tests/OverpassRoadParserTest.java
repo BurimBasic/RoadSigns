@@ -49,8 +49,8 @@ public final class OverpassRoadParserTest {
                     new ByteArrayInputStream(map.getBytes(StandardCharsets.UTF_8)), out) != 2) throw new AssertionError();
         }
         String[] rows = csv.toString().split("\n");
-        if (!rows[1].endsWith(",RU:3.16|RU:1.1,RU:3.16|RU:1.1,RU:2.5,")
-                || !rows[2].endsWith(",RU:3.16|RU:1.1,RU:3.16|RU:1.1,,"))
+        if (!rows[1].endsWith(",RU:3.16|RU:1.1,RU:3.16|RU:1.1,RU:2.5,,0,0,0,0")
+                || !rows[2].endsWith(",RU:3.16|RU:1.1,RU:3.16|RU:1.1,,,0,0,0,0"))
             throw new AssertionError("Way codes or directional point signs missing");
         String signs = "<osm>"
                 + "<node id='12' lat='55.7305' lon='37.57010'><tag k='traffic_sign' v='RU:3.27'/><tag k='direction' v='S'/></node>"
@@ -66,8 +66,8 @@ public final class OverpassRoadParserTest {
                     new ByteArrayInputStream(signs.getBytes(StandardCharsets.UTF_8)), out) != 2) throw new AssertionError();
         }
         String[] parts = detailed.toString().split("\n");
-        if (!parts[1].contains(",60,-1,") || !parts[1].endsWith(",RU:3.27,")
-                || !parts[2].endsWith(",city_begin:Баковка,") || detailed.toString().contains("RU:3.1"))
+        if (!parts[1].contains(",60,-1,") || !parts[1].endsWith(",RU:3.27,,0,0,0,0")
+                || !parts[2].endsWith(",city_begin:Баковка,,0,0,0,0") || detailed.toString().contains("RU:3.1"))
             throw new AssertionError("Roadside, facing, lane side or city boundary");
         RoadsideSigns parallel = new RoadsideSigns();
         java.util.Map<String, String> facing = new java.util.HashMap<>();

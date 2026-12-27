@@ -22,7 +22,7 @@ final class RoadStore extends SQLiteOpenHelper {
     }
 
     RoadStore(Context context, String name) {
-        super(context, name, null, 3);
+        super(context, name, null, 4);
     }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -31,7 +31,9 @@ final class RoadStore extends SQLiteOpenHelper {
                 + " fo INTEGER NOT NULL DEFAULT 0, bo INTEGER NOT NULL DEFAULT 0,"
                 + " fw INTEGER NOT NULL DEFAULT 0, bw INTEGER NOT NULL DEFAULT 0,"
                 + " fs TEXT NOT NULL DEFAULT '', bs TEXT NOT NULL DEFAULT '',"
-                + " fp TEXT NOT NULL DEFAULT '', bp TEXT NOT NULL DEFAULT '')");
+                + " fp TEXT NOT NULL DEFAULT '', bp TEXT NOT NULL DEFAULT '',"
+                + " fc INTEGER NOT NULL DEFAULT 0, fm REAL NOT NULL DEFAULT 0,"
+                + " bc INTEGER NOT NULL DEFAULT 0, bm REAL NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX roads_south ON roads(south)");
     }
 
@@ -46,6 +48,10 @@ final class RoadStore extends SQLiteOpenHelper {
                 db.execSQL("ALTER TABLE roads ADD COLUMN " + col + " TEXT NOT NULL DEFAULT ''");
             }
         }
+        if (from < 4) {
+            for (String col : new String[]{"fc", "bc"}) db.execSQL("ALTER TABLE roads ADD COLUMN " + col + " INTEGER NOT NULL DEFAULT 0");
+            for (String col : new String[]{"fm", "bm"}) db.execSQL("ALTER TABLE roads ADD COLUMN " + col + " REAL NOT NULL DEFAULT 0");
+        }
     }
 
     int replace(InputStream source) throws IOException {
@@ -57,12 +63,14 @@ final class RoadStore extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(source, "UTF-8"));
-             SQLiteStatement row = db.compileStatement("INSERT INTO roads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+             SQLiteStatement row = db.compileStatement("INSERT INTO roads (a,b,c,d,f,r,south,north,west,east,fo,bo,fw,bw,fs,bs,fp,bp,fc,fm,bc,bm) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
             String header = reader.readLine();
             String legacy = "lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh";
             String withRules = legacy + ",forward_no_overtaking,backward_no_overtaking,"
                     + "forward_weight_tenths,backward_weight_tenths";
-            boolean mapped = (withRules + ",forward_signs,backward_signs,forward_points,backward_points").equals(header);
+            String withSigns = withRules + ",forward_signs,backward_signs,forward_points,backward_points";
+            boolean cameras = (withSigns + ",forward_camera,forward_camera_m,backward_camera,backward_camera_m").equals(header);
+            boolean mapped = cameras || withSigns.equals(header);
             boolean extended = mapped || withRules.equals(header);
             if (!extended && !legacy.equals(header)) throw new IOException("Invalid roads CSV header");
             db.delete("roads", null, null);
@@ -72,7 +80,7 @@ final class RoadStore extends SQLiteOpenHelper {
                 if (line.trim().isEmpty()) continue;
                 if (++count > 1000000) throw new IOException("Road database too large");
                 String[] columns = line.split(",", -1);
-                if (columns.length != (mapped ? 14 : extended ? 10 : 6)) throw new IOException("Invalid roads CSV row " + count);
+                if (columns.length != (cameras ? 18 : mapped ? 14 : extended ? 10 : 6)) throw new IOException("Invalid roads CSV row " + count);
                 RoadMatcher.Segment s = new RoadMatcher.Segment(
                         Double.parseDouble(columns[0]), Double.parseDouble(columns[1]),
                         Double.parseDouble(columns[2]), Double.parseDouble(columns[3]),
@@ -99,6 +107,10 @@ final class RoadStore extends SQLiteOpenHelper {
                 row.bindString(16, RoadRules.encoded(s.backward.mapped));
                 row.bindString(17, RoadRules.encoded(s.forwardPoints));
                 row.bindString(18, RoadRules.encoded(s.backwardPoints));
+                row.bindLong(19, cameras ? Long.parseLong(columns[14]) : 0);
+                row.bindDouble(20, cameras ? cameraMeters(columns[15]) : 0);
+                row.bindLong(21, cameras ? Long.parseLong(columns[16]) : 0);
+                row.bindDouble(22, cameras ? cameraMeters(columns[17]) : 0);
                 row.executeInsert();
             }
             if (count == 0 && !allowEmpty) throw new IOException("Empty road database");
@@ -107,6 +119,17 @@ final class RoadStore extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
+    }
+
+    private static double cameraMeters(String raw) throws IOException {
+        double meters = Double.parseDouble(raw);
+        if (!(meters >= 0 && meters <= CameraApproach.MAX_METERS * 2)) throw new IOException("Invalid camera distance");
+        return meters;
+    }
+
+    private static CameraApproach readCamera(Cursor row, int column) {
+        long id = row.getLong(column);
+        return id == 0 ? null : new CameraApproach(id, row.getDouble(column + 1));
     }
 
     private static boolean readFlag(String value) throws IOException {
@@ -125,7 +148,7 @@ final class RoadStore extends SQLiteOpenHelper {
                 Double.toString(lon + lonRadius - 360), Double.toString(lon - lonRadius - 360),
                 Double.toString(lon + lonRadius + 360), Double.toString(lon - lonRadius + 360)};
         List<RoadMatcher.Segment> result = new ArrayList<>();
-        String query = "SELECT a,b,c,d,f,r,fo,bo,fw,bw,fs,bs,fp,bp FROM roads WHERE south BETWEEN ? AND ? AND north>=?"
+        String query = "SELECT a,b,c,d,f,r,fo,bo,fw,bw,fs,bs,fp,bp,fc,fm,bc,bm FROM roads WHERE south BETWEEN ? AND ? AND north>=?"
                 + " AND ((west<=? AND east>=?) OR (west<=? AND east>=?) OR (west<=? AND east>=?))"
                 + " LIMIT " + (CANDIDATE_CAP + 1);
         try (Cursor rows = getReadableDatabase().rawQuery(query, params)) {
@@ -134,7 +157,8 @@ final class RoadStore extends SQLiteOpenHelper {
                 result.add(new RoadMatcher.Segment(rows.getDouble(0), rows.getDouble(1),
                         rows.getDouble(2), rows.getDouble(3), new RoadRules(rows.getInt(4), rows.getInt(6) == 1, rows.getInt(8), RoadRules.mappedSigns(rows.getString(10))),
                         new RoadRules(rows.getInt(5), rows.getInt(7) == 1, rows.getInt(9), RoadRules.mappedSigns(rows.getString(11))),
-                        RoadRules.mappedSigns(rows.getString(12)), RoadRules.mappedSigns(rows.getString(13))));
+                        RoadRules.mappedSigns(rows.getString(12)), RoadRules.mappedSigns(rows.getString(13)),
+                        readCamera(rows, 14), readCamera(rows, 16)));
             }
         }
         return result;

@@ -46,6 +46,10 @@ final class DriveDisplay {
         return excess > first ? 1 : 0;
     }
 
+    static float slotCenterFromRight(int width, int size, int gap, int slot) {
+        return width - size / 2f - slot * (size + gap);
+    }
+
     static long blinkHalfPeriod(int level) {
         return level == 2 ? 300 : level == 1 ? 700 : 0;
     }

@@ -61,7 +61,7 @@ final class MapTile {
         double scale = Math.cos(Math.toRadians(south + STEP / 2));
         double width = 360.0 / columns(row);
         double west = column * width - 180;
-        double margin = 0.003;
+        double margin = 0.005;
         return new MapTile("auto-road-v1-" + row + "-" + column + ".db",
                 south - margin, Math.max(-180, west - margin / scale),
                 south + STEP + margin, Math.min(180, west + width + margin / scale));
@@ -72,10 +72,11 @@ final class MapTile {
         return "[out:xml][timeout:25][maxsize:33554432];way[highway~\"^(motorway|trunk|primary|"
                 + "secondary|tertiary)(_link)?$|^(unclassified|residential|living_street|service|road|track)$\"]"
                 + "(" + bounds + ")->.roads;"
-                + "(node[traffic_sign](" + bounds + ");"
+                + "(node[traffic_sign](" + bounds + ");node[highway=speed_camera](" + bounds + ");"
                 + "node(w.roads)[\"traffic_sign:forward\"](" + bounds + ");"
                 + "node(w.roads)[\"traffic_sign:backward\"](" + bounds + ");"
                 + "node(w.roads)[highway~\"^(stop|give_way|crossing)$\"](" + bounds + "););out body;"
+                + "rel[type=enforcement][enforcement~\"^(maxspeed|traffic_signals|red_light)$\"](" + bounds + ");out body;"
                 + ".roads out geom(" + bounds + ");";
     }
 }

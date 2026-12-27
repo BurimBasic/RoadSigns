@@ -128,8 +128,15 @@ public final class SettingsActivity extends Activity {
         slider("Horizontal position", "x", 0, 100, 100, 1, "%");
         slider("Vertical position", "y", 0, 100, 0, 1, "%");
         card("Speed display and warnings");
-        checkBox("Show current speed before road signs", OverlayService.SHOW_SPEED, false);
+        checkBox("Show current speed on the right", OverlayService.SHOW_SPEED, false);
         button(speedWarningLabel(), false, v -> chooseSpeedWarnings((Button)v));
+        card("Camera warnings");
+        checkBox("Show camera and distance above the limit", OverlayService.CAMERA_SHOW, true);
+        slider("Show camera from", OverlayService.CAMERA_SHOW_METERS, 50, CameraApproach.MAX_METERS,
+                CameraApproach.DEFAULT_SHOW_METERS, 50, " m");
+        checkBox("Play camera chime", OverlayService.CAMERA_CHIME, true);
+        slider("Sound from", OverlayService.CAMERA_SOUND_METERS, 50, CameraApproach.MAX_METERS,
+                CameraApproach.DEFAULT_SOUND_METERS, 50, " m");
         card("GPS accuracy");
         tuningGps = body("");
         slider("Maximum GPS error", OverlayService.GPS_THRESHOLD, 5, 50, 10, 5, " m");

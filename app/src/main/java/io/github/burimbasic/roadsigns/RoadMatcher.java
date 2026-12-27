@@ -15,6 +15,7 @@ public final class RoadMatcher {
         // -1 means prohibited direction; 0 means no supported speed value.
         final RoadRules forward, backward;
         final List<String> forwardPoints, backwardPoints;
+        final CameraApproach forwardCamera, backwardCamera;
 
         public Segment(double latA, double lonA, double latB, double lonB, int forward, int backward) {
             this(latA, lonA, latB, lonB, new RoadRules(forward, false, 0), new RoadRules(backward, false, 0));
@@ -26,6 +27,12 @@ public final class RoadMatcher {
 
         Segment(double latA, double lonA, double latB, double lonB, RoadRules forward, RoadRules backward,
                 List<String> forwardPoints, List<String> backwardPoints) {
+            this(latA, lonA, latB, lonB, forward, backward, forwardPoints, backwardPoints, null, null);
+        }
+
+        Segment(double latA, double lonA, double latB, double lonB, RoadRules forward, RoadRules backward,
+                List<String> forwardPoints, List<String> backwardPoints,
+                CameraApproach forwardCamera, CameraApproach backwardCamera) {
             if (!(Math.abs(latA) <= 90 && Math.abs(latB) <= 90 &&
                     Math.abs(lonA) <= 180 && Math.abs(lonB) <= 180 &&
                     Math.abs(latA - latB) <= 0.01 && Math.abs(lonA - lonB) < 180 && (latA != latB || lonA != lonB) &&
@@ -40,6 +47,8 @@ public final class RoadMatcher {
             this.backward = backward;
             this.forwardPoints = forwardPoints;
             this.backwardPoints = backwardPoints;
+            this.forwardCamera = forwardCamera;
+            this.backwardCamera = backwardCamera;
         }
 
         private static boolean validExtra(RoadRules rules) {
@@ -59,8 +68,12 @@ public final class RoadMatcher {
         final int limit;
         final String reason;
         final RoadRules rules;
+        final CameraApproach camera;
 
-        Match(RoadRules rules, String reason) {
+        Match(RoadRules rules, String reason) { this(rules, reason, null); }
+
+        Match(RoadRules rules, String reason, CameraApproach camera) {
+            this.camera = camera;
             this.limit = rules.speed;
             this.rules = rules;
             this.reason = reason;
@@ -101,6 +114,8 @@ public final class RoadMatcher {
         List<List<String>> approaches = new ArrayList<>();
         List<Double> approachDistances = new ArrayList<>();
         double nearestApproach = Double.POSITIVE_INFINITY;
+        List<CameraApproach> cameras = new ArrayList<>();
+        List<Double> cameraOffsets = new ArrayList<>();
         for (Segment segment : segments) {
             double ax = longitudeDelta(segment.lonA, fix.lon) * longitudeScale;
             double ay = (segment.latA - fix.lat) * METERS_PER_DEGREE;
@@ -118,7 +133,14 @@ public final class RoadMatcher {
             if (rules.speed < 0) continue;
             boolean approach = projection >= 0 && projection <= 1
                     && (alignment >= 0 ? 1 - projection : projection) * Math.sqrt(lengthSquared) <= 90;
-            boolean onCandidate = projection >= 0 && projection <= 1 && distance <= MAX_OFFSET;
+            boolean projects = projection >= 0 && projection <= 1;
+            boolean onCandidate = projects && distance <= MAX_OFFSET;
+            if (projects) {
+                CameraApproach path = alignment >= 0 ? segment.forwardCamera : segment.backwardCamera;
+                double meters = path == null ? 0 : path.distance + (alignment >= 0 ? 1 - projection : projection) * Math.sqrt(lengthSquared);
+                cameras.add(meters > 0 && meters <= CameraApproach.MAX_METERS ? new CameraApproach(path.id, meters) : null);
+                cameraOffsets.add(distance);
+            }
             if (onCandidate) {
                 List<String> signs = !approach ? Collections.emptyList()
                         : alignment >= 0 ? segment.forwardPoints : segment.backwardPoints;
@@ -138,11 +160,24 @@ public final class RoadMatcher {
             else point.retainAll(approaches.get(i));
         }
         if (common != null && point != null) common = common.withPoints(point);
-        if (speedConflict && (common == null || !common.hasSigns())) {
-            return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits");
-        }
         if (!onSegment || common == null) return new Match(RoadRules.NONE, "GPS position and direction did not match a road");
-        if (!common.hasSigns()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map");
-        return new Match(common, null);
+        CameraApproach camera = agreedCamera(cameras, cameraOffsets, nearestApproach + Math.max(5, fix.accuracy));
+        if (speedConflict && !common.hasSigns()) {
+            return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits", camera);
+        }
+        if (!common.hasSigns()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map", camera);
+        return new Match(common, null, camera);
+    }
+
+    private static CameraApproach agreedCamera(List<CameraApproach> candidates, List<Double> offsets,
+            double acceptableOffset) {
+        CameraApproach result = null;
+        for (int i = 0; i < candidates.size(); i++) {
+            if (offsets.get(i) > acceptableOffset) continue;
+            CameraApproach candidate = candidates.get(i);
+            if (candidate == null || (result != null && result.id != candidate.id)) return null;
+            if (result == null || candidate.distance < result.distance) result = candidate;
+        }
+        return result;
     }
 }

@@ -27,12 +27,14 @@ final class OverpassRoadParser {
             xml.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
         }
         xml.setInput(input, null);
-        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh,forward_no_overtaking,backward_no_overtaking,forward_weight_tenths,backward_weight_tenths,forward_signs,backward_signs,forward_points,backward_points\n");
+        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh,forward_no_overtaking,backward_no_overtaking,forward_weight_tenths,backward_weight_tenths,forward_signs,backward_signs,forward_points,backward_points,forward_camera,forward_camera_m,backward_camera,backward_camera_m\n");
         List<double[]> points = new ArrayList<>();
         Map<String, String> tags = new HashMap<>();
         Map<String, Map<String, String>> signNodes = new HashMap<>();
         List<String> refs = new ArrayList<>();
-        String nodeId = null;
+        String nodeId = null, relationId = null;
+        String from = null, force = null, device = null;
+        List<RoadCameras.Marker> cameras = new ArrayList<>();
         String wayId = "";
         double nodeLat = Double.NaN, nodeLon = Double.NaN;
         Map<String, Integer> signWayCounts = new HashMap<>();
@@ -54,6 +56,17 @@ final class OverpassRoadParser {
                     nodeLat = coordinate(xml.getAttributeValue(null, "lat"));
                     nodeLon = coordinate(xml.getAttributeValue(null, "lon"));
                     tags.clear();
+                } else if ("relation".equals(name) && xml.getDepth() == 2) {
+                    relationId = xml.getAttributeValue(null, "id");
+                    from = force = device = null;
+                    tags.clear();
+                } else if ("member".equals(name) && xml.getDepth() == 3
+                        && "node".equals(xml.getAttributeValue(null, "type"))) {
+                    String ref = xml.getAttributeValue(null, "ref");
+                    String role = xml.getAttributeValue(null, "role");
+                    if ("from".equals(role)) from = ref;
+                    if ("force".equals(role)) force = ref;
+                    if ("device".equals(role)) device = ref;
                 } else if ("way".equals(name) && xml.getDepth() == 2) {
                     wayId = xml.getAttributeValue(null, "id");
                     if (wayId == null) wayId = Long.toString(pieces.size());
@@ -75,10 +88,21 @@ final class OverpassRoadParser {
                     if (signNodes.size() >= 20000) throw new AreaLimitException("too many mapped signs");
                     signNodes.put(nodeId, new HashMap<>(tags));
                     roadside.add(nodeId, nodeLat, nodeLon, tags);
+                    if ("speed_camera".equals(tags.get("highway"))) {
+                        addCamera(cameras, nodeId, nodeId, null, RoadRules.directionTag(tags), false);
+                    }
+                }
+            } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "relation".equals(name)) {
+                if ("enforcement".equals(tags.get("type")) && from != null) {
+                    addCamera(cameras, relationId, force != null ? force : device, from, null, true);
                 }
             } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "way".equals(name)) {
                 if ("yes".equals(tags.get("area"))) continue;
                 RoadRules[] rules = RoadRules.forWay(tags);
+                RoadRules[][] along = OsmLimits.alongWay(rules, tags, refs, signNodes);
+                String corridor = tags.get("ref");
+                if (corridor == null || corridor.isEmpty()) corridor = tags.get("name");
+                if (corridor == null) corridor = "";
                 for (String ref : new java.util.HashSet<>(refs)) {
                     if (signNodes.containsKey(ref)) {
                         roadside.markRoadNode(ref);
@@ -87,6 +111,7 @@ final class OverpassRoadParser {
                     }
                 }
                 for (int i = 1; i < points.size(); i++) {
+                    RoadRules[] segmentRules = along == null ? rules : along[i - 1];
                     double[] a = points.get(i - 1), b = points.get(i);
                     if (a == null || b == null) continue;
                     double dy = b[0] - a[0], dx = b[1] - a[1];
@@ -97,8 +122,8 @@ final class OverpassRoadParser {
                         if (pieces.size() >= MAX_ROWS) throw new AreaLimitException("too many road segments");
                         double nextY = j == parts ? b[0] : a[0] + dy * j / parts;
                         double nextX = j == parts ? b[1] : a[1] + dx * j / parts;
-                        roadside.offer(wayId, pieces.size(), y, x, nextY, nextX, rules);
-                        pieces.add(new Piece(y, x, nextY, nextX, rules,
+                        roadside.offer(wayId, pieces.size(), y, x, nextY, nextX, segmentRules);
+                        pieces.add(new Piece(y, x, nextY, nextX, segmentRules, wayId, corridor,
                                 j == parts ? refs.get(i) : null, j == 1 ? refs.get(i - 1) : null,
                                 i == points.size() - 1, i == 1));
                         y = nextY;
@@ -108,6 +133,11 @@ final class OverpassRoadParser {
             }
         }
         if (!root) throw new IOException("Missing map response");
+        if (!cameras.isEmpty()) {
+            RoadCameras routes = new RoadCameras();
+            for (Piece piece : pieces) routes.add(piece.cameraLeg());
+            routes.resolve(cameras);
+        }
         Map<Integer, List<RoadsideSigns.Approach>> approaches = roadside.finish();
         for (int index = 0; index < pieces.size(); index++) {
             Piece p = pieces.get(index);
@@ -117,6 +147,17 @@ final class OverpassRoadParser {
             if (count > MAX_ROWS) throw new AreaLimitException("too many road segments");
         }
         return count;
+    }
+
+    private static void addCamera(List<RoadCameras.Marker> cameras, String id,
+            String at, String from, String direction, boolean relation) {
+        if (id == null || at == null || at.equals(from) || cameras.size() >= 5000) return;
+        try {
+            long osmId = Long.parseLong(id);
+            if (osmId > 0) cameras.add(new RoadCameras.Marker(relation ? -osmId : osmId, at, from, direction));
+        } catch (NumberFormatException ignored) {
+            // A malformed feature ID must not replace a valid map cell.
+        }
     }
 
     private static double coordinate(String value) {
@@ -134,13 +175,20 @@ final class OverpassRoadParser {
     private static final class Piece {
         final double latA, lonA, latB, lonB;
         final RoadRules[] rules;
-        final String end, start;
+        final String way, corridor, end, start;
         final boolean last, first;
+        RoadCameras.Leg cameraLeg;
 
         Piece(double latA, double lonA, double latB, double lonB, RoadRules[] rules,
-              String end, String start, boolean last, boolean first) {
+              String way, String corridor, String end, String start, boolean last, boolean first) {
             this.latA = latA; this.lonA = lonA; this.latB = latB; this.lonB = lonB;
-            this.rules = rules; this.end = end; this.start = start; this.last = last; this.first = first;
+            this.rules = rules; this.way = way; this.corridor = corridor; this.end = end; this.start = start; this.last = last; this.first = first;
+        }
+
+        RoadCameras.Leg cameraLeg() {
+            cameraLeg = new RoadCameras.Leg(way, corridor, start, end, latA, lonA, latB, lonB,
+                    rules[0].speed >= 0, rules[1].speed >= 0);
+            return cameraLeg;
         }
 
         int write(BufferedWriter writer, List<RoadsideSigns.Approach> approaches, List<String> f, List<String> b)
@@ -181,7 +229,18 @@ final class OverpassRoadParser {
                     + (rules[0].noOvertaking ? 1 : 0) + "," + (rules[1].noOvertaking ? 1 : 0) + ","
                     + rules[0].weightTenths + "," + rules[1].weightTenths + ","
                     + RoadRules.encoded(rules[0].mapped) + "," + RoadRules.encoded(rules[1].mapped) + ","
-                    + RoadRules.encoded(f) + "," + RoadRules.encoded(r) + "\n");
+                    + RoadRules.encoded(f) + "," + RoadRules.encoded(r)
+                    + cameraFields(cameraLeg == null ? null : cameraLeg.forwardCamera, length(c, d, latB, lonB))
+                    + cameraFields(cameraLeg == null ? null : cameraLeg.backwardCamera, length(a, b, latA, lonA))
+                    + "\n");
+        }
+        private static String cameraFields(CameraApproach camera, double more) {
+            return camera == null ? ",0,0" : "," + camera.id + "," + (camera.distance + more);
+        }
+
+        private static double length(double a, double b, double c, double d) {
+            return RoadMatcher.METERS_PER_DEGREE
+                    * Math.hypot(c - a, (d - b) * Math.cos(Math.toRadians((a + c) / 2)));
         }
     }
 }
