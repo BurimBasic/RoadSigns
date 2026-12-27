@@ -89,7 +89,14 @@ public final class OverlayService extends Service implements LocationListener {
         try {
             foreground();
             if (enabled && !listening) {
-                gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this);
+                try {
+                    gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, this);
+                } catch (SecurityException permissionRevoked) {
+                    signStatus("GPS permission is required", false);
+                    hide();
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
                 listening = true;
             }
             if (demo) {
