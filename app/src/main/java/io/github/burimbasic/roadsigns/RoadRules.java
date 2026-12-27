@@ -41,7 +41,9 @@ final class RoadRules {
     List<String> ranked() {
         List<String> signs = new ArrayList<>(mapped);
         if (speed > 0) {
-            signs.remove("RU:3.24[" + speed + "]");
+            for (int i = signs.size() - 1; i >= 0; i--) {
+                if (signs.get(i).startsWith("RU:3.24[")) signs.remove(i);
+            }
             signs.add("speed=" + speed);
         }
         if (noOvertaking && !signs.contains("RU:3.20")) signs.add("overtaking=");
@@ -53,10 +55,12 @@ final class RoadRules {
     private static int priority(String code) {
         if (isStop(code)) return 0;
         if (isYield(code)) return 1;
-        if (code.startsWith("speed=")) return 2;
-        if (code.startsWith("RU:3.") || code.startsWith("RU:4.") || code.startsWith("weight=") || code.startsWith("overtaking=")) return 3;
-        if (code.startsWith("RU:1.") || code.contains("ahead") || code.equals("hazard")) return 4;
-        return 5;
+        if (code.equals("RU:3.1") || code.equals("no_entry")) return 2;
+        if (code.startsWith("speed=") || code.startsWith("RU:3.24[")) return 3;
+        if (code.equals("RU:3.27") || code.equals("RU:3.28")) return 6;
+        if (code.startsWith("RU:3.") || code.startsWith("RU:4.") || code.startsWith("weight=") || code.startsWith("overtaking=")) return 4;
+        if (code.startsWith("RU:1.") || code.contains("ahead") || code.equals("hazard")) return 5;
+        return 6;
     }
 
     static boolean isStop(String code) {
@@ -103,7 +107,36 @@ final class RoadRules {
         String passing = directional(tags, "overtaking", direction);
         int weight = weightCertain ? parseWeight(directional(tags, "maxweight", direction)) : 0;
         return new RoadRules(speed, overtakingCertain && "no".equals(passing), weight,
-                mappedSigns(directional(tags, "traffic_sign", direction)));
+                waySigns(tags, direction));
+    }
+
+    private static List<String> waySigns(Map<String, String> tags, String direction) {
+        List<String> signs = new ArrayList<>(signsWithValues(directional(tags, "traffic_sign", direction), tags));
+        for (String[] mapping : new String[][]{{"maxaxleload", "3.12"}, {"maxheight", "3.13"},
+                {"maxwidth", "3.14"}, {"maxlength", "3.15"}}) {
+            String key = mapping[0];
+            boolean conditional = false;
+            for (String field : tags.keySet()) {
+                if (field != null && field.startsWith(key + ":") && field.endsWith(":conditional")) conditional = true;
+            }
+            String raw = directional(tags, key, direction);
+            if (!conditional && raw != null && raw.trim().matches("[0-9]{1,2}(?:[.,][0-9]{1,2})?(?: [mt])?")) {
+                String value = raw.trim().replace(',', '.').split(" ")[0];
+                if (Double.parseDouble(value) > 0) signs.add("RU:" + mapping[1] + "[" + value + "]");
+            }
+        }
+        // A side-specific parking restriction is not a two-sided road sign.
+        boolean separateParking = false;
+        for (String key : tags.keySet()) {
+            if (key != null && key.startsWith("parking:") && key.contains(":restriction")
+                    && !key.equals("parking:both:restriction")) separateParking = true;
+        }
+        if (!separateParking) {
+            String parking = tags.get("parking:both:restriction");
+            if ("no_stopping".equals(parking)) signs.add("RU:3.27");
+            if ("no_parking".equals(parking)) signs.add("RU:3.28");
+        }
+        return signs;
     }
 
     private static String directional(Map<String, String> tags, String key, String direction) {
@@ -146,15 +179,51 @@ final class RoadRules {
     static List<String> pointSigns(Map<String, String> tags, String direction, boolean oneWay) {
         if (tags == null) return Collections.emptyList();
         String key = "traffic_sign:" + direction;
-        if (tags.containsKey(key)) return mappedSigns(tags.get(key));
-        String applies = tags.containsKey("traffic_sign:direction") ? tags.get("traffic_sign:direction") : tags.get("direction");
-        if (!(direction.equals(applies) || "both".equals(applies) || (applies == null && oneWay))) {
+        if (tags.containsKey(key)) return signsWithValues(tags.get(key), tags);
+        String applies = directionTag(tags);
+        boolean crossing = "crossing".equals(tags.get("highway")) && applies == null;
+        if (!(direction.equals(applies) || "both".equals(applies) || (applies == null && oneWay) || crossing)) {
             return Collections.emptyList();
         }
+        return pointCodes(tags);
+    }
+
+    static String directionTag(Map<String, String> tags) {
+        return tags.containsKey("traffic_sign:direction") ? tags.get("traffic_sign:direction") : tags.get("direction");
+    }
+
+    static List<String> pointCodes(Map<String, String> tags) {
         String raw = tags.get("traffic_sign");
         String highway = tags.get("highway");
         if (raw == null && ("stop".equals(highway) || "give_way".equals(highway))) raw = highway;
-        return mappedSigns(raw);
+        if (raw == null && "crossing".equals(highway) && !"no".equals(tags.get("crossing"))
+                && !"no".equals(tags.get("crossing:markings"))) raw = "RU:5.19.1";
+        return signsWithValues(raw, tags);
+    }
+
+    private static List<String> signsWithValues(String raw, Map<String, String> tags) {
+        List<String> source = mappedSigns(raw);
+        // Keep qualified signs out of the overlay until the plate can travel with them.
+        for (String code : source) if (code.startsWith("RU:8.")) return Collections.emptyList();
+        List<String> signs = new ArrayList<>();
+        int speed = tags.containsKey("maxspeed:conditional") ? 0 : OsmLimits.numericSpeed(tags.get("maxspeed"));
+        for (String sign : source) {
+            if ("city_limit".equals(sign)) {
+                String name = tags.get("name");
+                String boundary = tags.get("city_limit");
+                String color = tags.get("colour:back");
+                if (name != null && name.matches("[А-Яа-яЁёA-Za-z0-9 -]{1,32}") && "white".equals(color)
+                        && ("begin".equals(boundary) || "end".equals(boundary))) {
+                    signs.add("city_" + boundary + ":" + name.replace(' ', '_'));
+                }
+            } else if ("maxspeed".equals(sign) || "RU:3.24".equals(sign) || sign.startsWith("RU:3.24_")) {
+                int value = sign.startsWith("RU:3.24_") ? OsmLimits.numericSpeed(sign.substring(8)) : speed;
+                if (value > 0 && !tags.containsKey("maxspeed:conditional")) signs.add("RU:3.24[" + value + "]");
+            } else if (!sign.startsWith("RU:3.24[") || !tags.containsKey("maxspeed:conditional")) {
+                signs.add(sign);
+            }
+        }
+        return signs;
     }
 
     RoadRules withPoints(List<String> points) {

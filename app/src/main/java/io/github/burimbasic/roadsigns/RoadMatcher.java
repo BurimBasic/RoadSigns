@@ -1,5 +1,6 @@
 package io.github.burimbasic.roadsigns;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -69,7 +70,7 @@ public final class RoadMatcher {
     static String fixProblem(SignMatcher.Fix fix, int maxAccuracy) {
         if (fix.ageMs < 0 || fix.ageMs > 3000) return "GPS position is stale";
         if (!(Math.abs(fix.lat) < 89.9 && Math.abs(fix.lon) <= 180)) return "GPS position outside map coverage";
-        if (!(fix.speed >= 2.5)) return "Waiting for movement (9 km/h minimum)";
+        if (!(fix.speed * 3.6 >= DriveDisplay.START_KMH)) return "Waiting for movement (5 km/h minimum)";
         if (!(fix.heading >= 0 && fix.heading < 360)) return "GPS direction unavailable";
         if (!(fix.accuracy > 0) || Double.isInfinite(fix.accuracy)) return "GPS accuracy unavailable";
         if (fix.accuracy > maxAccuracy) return "GPS accuracy ±" + Math.round(fix.accuracy) + " m; limit " + maxAccuracy + " m";
@@ -97,6 +98,9 @@ public final class RoadMatcher {
         boolean speedConflict = false;
         int firstSpeed = -1;
         boolean onSegment = false;
+        List<List<String>> approaches = new ArrayList<>();
+        List<Double> approachDistances = new ArrayList<>();
+        double nearestApproach = Double.POSITIVE_INFINITY;
         for (Segment segment : segments) {
             double ax = longitudeDelta(segment.lonA, fix.lon) * longitudeScale;
             double ay = (segment.latA - fix.lat) * METERS_PER_DEGREE;
@@ -114,12 +118,26 @@ public final class RoadMatcher {
             if (rules.speed < 0) continue;
             boolean approach = projection >= 0 && projection <= 1
                     && (alignment >= 0 ? 1 - projection : projection) * Math.sqrt(lengthSquared) <= 90;
-            if (approach) rules = rules.withPoints(alignment >= 0 ? segment.forwardPoints : segment.backwardPoints);
+            boolean onCandidate = projection >= 0 && projection <= 1 && distance <= MAX_OFFSET;
+            if (onCandidate) {
+                List<String> signs = !approach ? Collections.emptyList()
+                        : alignment >= 0 ? segment.forwardPoints : segment.backwardPoints;
+                approaches.add(signs);
+                approachDistances.add(distance);
+                nearestApproach = Math.min(nearestApproach, distance);
+            }
             if (firstSpeed < 0) firstSpeed = rules.speed;
             else if (rules.speed != firstSpeed) speedConflict = true;
             common = common == null ? rules : RoadRules.common(common, rules);
-            onSegment |= projection >= 0 && projection <= 1 && distance <= MAX_OFFSET;
+            onSegment |= onCandidate;
         }
+        List<String> point = null;
+        for (int i = 0; i < approaches.size(); i++) {
+            if (approachDistances.get(i) > nearestApproach + 3) continue;
+            if (point == null) point = new ArrayList<>(approaches.get(i));
+            else point.retainAll(approaches.get(i));
+        }
+        if (common != null && point != null) common = common.withPoints(point);
         if (speedConflict && (common == null || !common.hasSigns())) {
             return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits");
         }

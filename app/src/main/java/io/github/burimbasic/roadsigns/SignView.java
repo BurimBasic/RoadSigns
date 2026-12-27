@@ -2,6 +2,7 @@ package io.github.burimbasic.roadsigns;
 
 import android.content.Context;
 import android.graphics.*;
+import android.os.SystemClock;
 import android.view.View;
 
 final class SignView extends View {
@@ -28,6 +29,9 @@ final class SignView extends View {
     private java.util.List<String> signs = java.util.Collections.emptyList();
     private int size;
     private boolean preview;
+    private int speed = -1;
+    private int warning;
+    private long warningSince;
 
     SignView(Context context) {
         super(context);
@@ -35,10 +39,13 @@ final class SignView extends View {
         paint.setFilterBitmap(true);
     }
 
-    void showSigns(java.util.List<String> signs, int size, boolean preview) {
+    void showSigns(java.util.List<String> signs, int size, boolean preview, int speed, int warning) {
         this.signs = signs;
         this.size = size;
         this.preview = preview;
+        this.speed = speed;
+        if (warning != this.warning) warningSince = SystemClock.uptimeMillis();
+        this.warning = warning;
         invalidate();
     }
 
@@ -47,10 +54,22 @@ final class SignView extends View {
         float radius = size / 2f - 1;
         if (radius <= 0) return;
         float center = size / 2f;
-        for (String sign : signs) {
-            drawSign(canvas, sign, center, radius);
+        if (speed >= 0) {
+            drawNumber(canvas, Integer.toString(speed), center, radius, Color.BLACK,
+                    warning == 2 ? 0xffc51a20 : Color.BLACK);
             center += size + gap(size);
         }
+        long half = DriveDisplay.blinkHalfPeriod(warning);
+        long phase = half == 0 ? 0 : SystemClock.uptimeMillis() - warningSince;
+        boolean limitVisible = half == 0 || (phase / half % 2 == 0);
+        boolean blinkingSign = false;
+        for (String sign : signs) {
+            boolean limit = sign.startsWith("speed=") || sign.startsWith("RU:3.24[");
+            if (!limit || limitVisible) drawSign(canvas, sign, center, radius);
+            blinkingSign |= limit;
+            center += size + gap(size);
+        }
+        if (blinkingSign && half != 0) postInvalidateDelayed(half - phase % half);
         if (preview) {
             paint.setColor(0xfff5dd9f);
             float labelHeight = Math.max(8, size * .15f);
@@ -64,6 +83,10 @@ final class SignView extends View {
 
     private void drawSign(Canvas canvas, String sign, float x, float r) {
         float y = size / 2f;
+        if (sign.startsWith("city_begin:") || sign.startsWith("city_end:")) {
+            drawCity(canvas, sign, x, y, r);
+            return;
+        }
         String legend = SignArtwork.numericLegend(sign);
         String template = SignArtwork.template(sign);
         if (!template.isEmpty()) {
@@ -72,14 +95,27 @@ final class SignView extends View {
             return;
         }
         if (legend != null) {
-            ring(canvas, x, r);
-            paint.setTypeface(type);
-            paint.setTextSize(r);
-            float measured = paint.measureText(legend);
-            drawText(canvas, legend, x, y, measured > r * 1.36f ? r * r * 1.36f / measured : r);
+            drawNumber(canvas, legend, x, r, 0xffc51a20, 0xff161616);
             return;
         }
         drawArtwork(canvas, SignArtwork.code(sign), x, r);
+    }
+
+    private void drawCity(Canvas canvas, String sign, float x, float y, float r) {
+        String name = sign.substring(sign.indexOf(':') + 1).replace('_', ' ').toUpperCase(java.util.Locale.ROOT);
+        paint.setColor(Color.BLACK);
+        canvas.drawRect(x - r, y - .35f * r, x + r, y + .35f * r, paint);
+        paint.setColor(Color.WHITE);
+        canvas.drawRect(x - .95f * r, y - .30f * r, x + .95f * r, y + .30f * r, paint);
+        paint.setTypeface(type);
+        paint.setTextSize(.45f * r);
+        float width = paint.measureText(name);
+        drawText(canvas, name, x, y, width > 1.8f * r ? .81f * r * r / width : .45f * r, Color.BLACK);
+        if (sign.startsWith("city_end:")) {
+            paint.setColor(0xffc51a20);
+            paint.setStrokeWidth(.12f * r);
+            canvas.drawLine(x - .9f * r, y + .29f * r, x + .9f * r, y - .29f * r, paint);
+        }
     }
 
     private void drawArtwork(Canvas canvas, String id, float x, float r) {
@@ -147,11 +183,19 @@ final class SignView extends View {
         canvas.restoreToCount(saved);
     }
 
-    private void ring(Canvas canvas, float x, float r) {
+    private void drawNumber(Canvas canvas, String legend, float x, float r, int ringColor, int digitsColor) {
+        ring(canvas, x, r, ringColor);
+        paint.setTypeface(type);
+        paint.setTextSize(r);
+        float measured = paint.measureText(legend);
+        drawText(canvas, legend, x, size / 2f, measured > r * 1.36f ? r * r * 1.36f / measured : r, digitsColor);
+    }
+
+    private void ring(Canvas canvas, float x, float r, int ringColor) {
         float y = size / 2f;
         paint.setColor(Color.WHITE);
         canvas.drawCircle(x, y, r, paint);
-        paint.setColor(0xffc51a20);
+        paint.setColor(ringColor);
         canvas.drawCircle(x, y, r * .96f, paint);
         paint.setColor(Color.WHITE);
         canvas.drawCircle(x, y, r * .76f, paint);

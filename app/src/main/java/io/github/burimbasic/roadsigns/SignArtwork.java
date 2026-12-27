@@ -46,6 +46,7 @@ final class SignArtwork {
 
     String visualId(String sign) {
         String legend = numericLegend(sign);
+        if (sign.startsWith("city_")) return sign;
         return legend == null ? code(sign) : template(sign) + "#" + legend;
     }
 
@@ -73,6 +74,8 @@ final class SignArtwork {
     }
 
     static String code(String sign) {
+        if (sign.startsWith("city_begin:")) return "5.23.1";
+        if (sign.startsWith("city_end:")) return "5.24.1";
         if (RoadRules.isStop(sign)) return "2.5";
         if (RoadRules.isYield(sign)) return "2.4";
         switch (sign) {

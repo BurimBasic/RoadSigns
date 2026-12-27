@@ -42,11 +42,11 @@ public final class RoadDiagnosticTest {
         tags.clear();
         tags.put("traffic_sign:forward", "RU:2.4;3.16,1.1;city_limit");
         RoadRules[] generic = RoadRules.forWay(tags);
-        if (!generic[0].mapped.equals(Arrays.asList("RU:2.4", "RU:3.16", "RU:1.1", "city_limit"))
+        if (!generic[0].mapped.equals(Arrays.asList("RU:2.4", "RU:3.16", "RU:1.1"))
                 || generic[1].hasSigns()) throw new AssertionError("Directional map signs lost");
         RoadRules selected = new RoadRules(40, false, 0, generic[0].mapped);
         if (!selected.displayed(2).equals(Arrays.asList("RU:2.4", "speed=40"))
-                || selected.displayed(8).size() != 5) throw new AssertionError("Display priority or limit");
+                || selected.displayed(8).size() != 4) throw new AssertionError("Display priority or limit");
         RoadMatcher.Segment approach = new RoadMatcher.Segment(-.001, 0, .0003, 0,
                 RoadRules.NONE, RoadRules.NONE, Collections.singletonList("stop"), Collections.emptyList());
         if (!RoadMatcher.match(good, Collections.singletonList(approach)).rules.mapped.contains("stop")

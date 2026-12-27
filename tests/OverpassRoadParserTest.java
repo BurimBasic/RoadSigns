@@ -52,6 +52,34 @@ public final class OverpassRoadParserTest {
         if (!rows[1].endsWith(",RU:3.16|RU:1.1,RU:3.16|RU:1.1,RU:2.5,")
                 || !rows[2].endsWith(",RU:3.16|RU:1.1,RU:3.16|RU:1.1,,"))
             throw new AssertionError("Way codes or directional point signs missing");
-        System.out.println("Dense cell, output cap and XML DOCTYPE checks passed");
+        String signs = "<osm>"
+                + "<node id='12' lat='55.7305' lon='37.57010'><tag k='traffic_sign' v='RU:3.27'/><tag k='direction' v='S'/></node>"
+                + "<node id='13' lat='55.7307' lon='37.56990'><tag k='traffic_sign' v='RU:3.1'/><tag k='direction' v='S'/></node>"
+                + "<node id='14'><tag k='traffic_sign' v='city_limit'/><tag k='city_limit' v='begin'/>"
+                + "<tag k='colour:back' v='white'/><tag k='name' v='Баковка'/></node>"
+                + "<way id='20'><nd ref='11' lat='55.73' lon='37.57'/><nd ref='14' lat='55.731' lon='37.57'/>"
+                + "<tag k='oneway' v='yes'/><tag k='highway' v='tertiary'/><tag k='maxspeed' v='RU:urban'/></way>"
+                + "</osm>";
+        StringWriter detailed = new StringWriter();
+        try (BufferedWriter out = new BufferedWriter(detailed)) {
+            if (OverpassRoadParser.parse(new KXmlParser(),
+                    new ByteArrayInputStream(signs.getBytes(StandardCharsets.UTF_8)), out) != 2) throw new AssertionError();
+        }
+        String[] parts = detailed.toString().split("\n");
+        if (!parts[1].contains(",60,-1,") || !parts[1].endsWith(",RU:3.27,")
+                || !parts[2].endsWith(",city_begin:Баковка,") || detailed.toString().contains("RU:3.1"))
+            throw new AssertionError("Roadside, facing, lane side or city boundary");
+        RoadsideSigns parallel = new RoadsideSigns();
+        java.util.Map<String, String> facing = new java.util.HashMap<>();
+        facing.put("traffic_sign", "RU:3.24_40");
+        facing.put("direction", "180");
+        parallel.add("1", 55.7305, 37.57015, facing);
+        RoadRules[] direction = {RoadRules.NONE, RoadRules.NONE};
+        parallel.offer("a", 0, 55.73, 37.57, 55.731, 37.57, direction);
+        parallel.offer("b", 1, 55.73, 37.57003, 55.731, 37.57003, direction);
+        if (!parallel.finish().isEmpty()) throw new AssertionError("Ambiguous parallel lanes accepted");
+        java.util.List<String> values = RoadRules.pointCodes(facing);
+        if (!values.contains("RU:3.24[40]")) throw new AssertionError("Encoded speed dropped");
+        System.out.println("Dense cell, output cap, XML safety and roadside checks passed");
     }
 }

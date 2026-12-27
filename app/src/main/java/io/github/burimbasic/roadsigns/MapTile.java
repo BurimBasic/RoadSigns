@@ -72,10 +72,10 @@ final class MapTile {
         return "[out:xml][timeout:25][maxsize:33554432];way[highway~\"^(motorway|trunk|primary|"
                 + "secondary|tertiary)(_link)?$|^(unclassified|residential|living_street|service|road|track)$\"]"
                 + "(" + bounds + ")->.roads;"
-                + "(node(w.roads)[traffic_sign](" + bounds + ");"
+                + "(node[traffic_sign](" + bounds + ");"
                 + "node(w.roads)[\"traffic_sign:forward\"](" + bounds + ");"
                 + "node(w.roads)[\"traffic_sign:backward\"](" + bounds + ");"
-                + "node(w.roads)[highway~\"^(stop|give_way)$\"](" + bounds + "););out body;"
+                + "node(w.roads)[highway~\"^(stop|give_way|crossing)$\"](" + bounds + "););out body;"
                 + ".roads out geom(" + bounds + ");";
     }
 }

@@ -127,6 +127,9 @@ public final class SettingsActivity extends Activity {
         slider("Maximum signs on screen", OverlayService.MAX_SIGNS, 1, OverlayService.MAX_SIGN_SETTING, 3, 1, "");
         slider("Horizontal position", "x", 0, 100, 100, 1, "%");
         slider("Vertical position", "y", 0, 100, 0, 1, "%");
+        card("Speed display and warnings");
+        checkBox("Show current speed before road signs", OverlayService.SHOW_SPEED, false);
+        button(speedWarningLabel(), false, v -> chooseSpeedWarnings((Button)v));
         card("GPS accuracy");
         tuningGps = body("");
         slider("Maximum GPS error", OverlayService.GPS_THRESHOLD, 5, 50, 10, 5, " m");
@@ -223,6 +226,50 @@ public final class SettingsActivity extends Activity {
         root.addView(box);
         return box;
     }
+    private String speedWarningLabel() {
+        int first = DriveDisplay.first(prefs.getInt(OverlayService.WARNING_FIRST, DriveDisplay.DEFAULT_FIRST));
+        int second = DriveDisplay.second(first, prefs.getInt(OverlayService.WARNING_SECOND, DriveDisplay.DEFAULT_SECOND));
+        return "Speed warnings · +" + first + " / +" + second + " km/h";
+    }
+
+    private void chooseSpeedWarnings(Button button) {
+        LinearLayout form = column();
+        form.setPadding(dp(18), 0, dp(18), 0);
+        NumberPicker first = new NumberPicker(this);
+        NumberPicker second = new NumberPicker(this);
+        int firstValue = DriveDisplay.first(prefs.getInt(OverlayService.WARNING_FIRST, DriveDisplay.DEFAULT_FIRST));
+        first.setMinValue(0);
+        first.setMaxValue(DriveDisplay.MAX_THRESHOLD - 1);
+        first.setValue(firstValue);
+        second.setMaxValue(DriveDisplay.MAX_THRESHOLD);
+        second.setMinValue(firstValue + 1);
+        second.setValue(DriveDisplay.second(firstValue,
+                prefs.getInt(OverlayService.WARNING_SECOND, DriveDisplay.DEFAULT_SECOND)));
+        first.setDescendantFocusability(NumberPicker.FOCUS_BLOCK_DESCENDANTS);
+        second.setDescendantFocusability(NumberPicker.FOCUS_BLOCK_DESCENDANTS);
+        first.setOnValueChangedListener((picker, old, next) -> {
+            int value = DriveDisplay.second(next, second.getValue());
+            second.setMinValue(next + 1);
+            second.setValue(value);
+        });
+        LinearLayout row = new LinearLayout(this);
+        for (String label : new String[]{"Slow blink", "Fast blink"}) {
+            LinearLayout col = column();
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            col.addView(label(label, 16, INK, true));
+            col.addView(label.equals("Slow blink") ? first : second);
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        form.addView(row);
+        new AlertDialog.Builder(this).setTitle("Above the limit (km/h)").setView(form)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    prefs.edit().putInt(OverlayService.WARNING_FIRST, first.getValue())
+                            .putInt(OverlayService.WARNING_SECOND,
+                                    DriveDisplay.second(first.getValue(), second.getValue())).apply();
+                    button.setText(speedWarningLabel());
+                }).setNegativeButton("Cancel", null).show();
+    }
+
     private void chooseSignGroup() {
         String[] groups = {"Warning", "Priority", "Prohibitory", "Mandatory",
                 "Special regulations", "Information", "Service", "Supplementary plates"};
