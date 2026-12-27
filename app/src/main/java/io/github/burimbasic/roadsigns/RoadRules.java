@@ -125,14 +125,12 @@ final class RoadRules {
                 if (Double.parseDouble(value) > 0) signs.add("RU:" + mapping[1] + "[" + value + "]");
             }
         }
-        // A side-specific parking restriction is not a two-sided road sign.
-        boolean separateParking = false;
-        for (String key : tags.keySet()) {
-            if (key != null && key.startsWith("parking:") && key.contains(":restriction")
-                    && !key.equals("parking:both:restriction")) separateParking = true;
-        }
-        if (!separateParking) {
-            String parking = tags.get("parking:both:restriction");
+        // A right-hand-traffic driver sees the right curb in the travel direction,
+        // which is OSM's left curb when travelling backwards along the way.
+        String side = "parking:" + ("forward".equals(direction) ? "right" : "left") + ":restriction";
+        String both = "parking:both:restriction";
+        if (!tags.containsKey(side + ":conditional") && !tags.containsKey(both + ":conditional")) {
+            String parking = tags.containsKey(side) ? tags.get(side) : tags.get(both);
             if ("no_stopping".equals(parking)) signs.add("RU:3.27");
             if ("no_parking".equals(parking)) signs.add("RU:3.28");
         }

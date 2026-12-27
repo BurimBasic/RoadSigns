@@ -52,6 +52,15 @@ public final class RoadDiagnosticTest {
         if (!RoadMatcher.match(good, Collections.singletonList(approach)).rules.mapped.contains("stop")
                 || RoadMatcher.match(reverse, Collections.singletonList(approach)).rules.hasSigns())
             throw new AssertionError("Point sign shown outside its approach");
+        tags.clear();
+        tags.put("parking:right:restriction", "no_stopping");
+        tags.put("parking:left:restriction", "no_parking");
+        RoadRules[] parked = RoadRules.forWay(tags);
+        if (!parked[0].mapped.equals(Collections.singletonList("RU:3.27"))
+                || !parked[1].mapped.equals(Collections.singletonList("RU:3.28")))
+            throw new AssertionError("Wrong parking side");
+        tags.put("parking:right:restriction:conditional", "none @ (Su)");
+        if (RoadRules.forWay(tags)[0].hasSigns()) throw new AssertionError("Conditional parking treated as unconditional");
         System.out.println("Road display reasoning checks passed");
     }
 }
