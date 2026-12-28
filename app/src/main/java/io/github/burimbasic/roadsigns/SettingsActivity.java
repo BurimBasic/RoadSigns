@@ -135,6 +135,8 @@ public final class SettingsActivity extends Activity {
         TextView weatherCredit = body("Weather data · https://open-meteo.com/");
         weatherCredit.setAutoLinkMask(android.text.util.Linkify.WEB_URLS);
         android.text.util.Linkify.addLinks(weatherCredit, android.text.util.Linkify.WEB_URLS);
+        TextView trafficCredit = body("City traffic · Yandex Maps · https://yandex.ru/maps/probki/");
+        android.text.util.Linkify.addLinks(trafficCredit, android.text.util.Linkify.WEB_URLS);
         button(speedWarningLabel(), false, v -> chooseSpeedWarnings((Button)v));
         card("Camera warnings");
         checkBox("Show camera and distance above the limit", OverlayService.CAMERA_SHOW, true);
@@ -411,7 +413,7 @@ public final class SettingsActivity extends Activity {
         address.setHint("https://");
         address.setText(prefs.getString(LiveConditions.TRAFFIC_URL, ""));
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Traffic data source")
-                .setMessage("HTTPS feed for city congestion on a 0–10 scale. Leave blank to use weather only.")
+                .setMessage("Leave blank to use Yandex Maps in supported cities. Enter a compatible HTTPS address to use another feed.")
                 .setView(address)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save", null).create();

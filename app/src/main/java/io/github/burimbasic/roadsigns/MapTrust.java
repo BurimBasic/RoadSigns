@@ -11,12 +11,13 @@ import javax.net.ssl.X509TrustManager;
 
 /** Additional trust roots for the HTTPS map client on legacy Android. */
 final class MapTrust {
-    static X509TrustManager create(InputStream x1, InputStream x2) throws Exception {
+    static X509TrustManager create(InputStream... certificatesToTrust) throws Exception {
         KeyStore roots = KeyStore.getInstance(KeyStore.getDefaultType());
         roots.load(null, null);
         CertificateFactory certificates = CertificateFactory.getInstance("X.509");
-        roots.setCertificateEntry("isrg-x1", certificates.generateCertificate(x1));
-        roots.setCertificateEntry("isrg-x2", certificates.generateCertificate(x2));
+        for (int i = 0; i < certificatesToTrust.length; i++) {
+            roots.setCertificateEntry("road-root-" + i, certificates.generateCertificate(certificatesToTrust[i]));
+        }
         return combine(manager(null), manager(roots));
     }
 

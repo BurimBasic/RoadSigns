@@ -16,21 +16,37 @@ import javax.net.ssl.TrustManager;
 
 /** Shared legacy TLS configuration. Hostname checks stay with HTTPS. */
 final class RoadHttps {
+    static final String YANDEX_TRAFFIC_HOST = "export.yandex.ru";
     private static SSLSocketFactory legacy;
+    private static SSLSocketFactory yandex;
 
     static synchronized void configure(Context app, HttpsURLConnection connection) throws Exception {
+        if (YANDEX_TRAFFIC_HOST.equalsIgnoreCase(connection.getURL().getHost())) {
+            if (yandex == null) {
+                try (InputStream r46 = app.getResources().openRawResource(R.raw.globalsign_root_r46)) {
+                    yandex = socketFactory(r46);
+                }
+            }
+            connection.setSSLSocketFactory(yandex);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 21) return;
         if (legacy == null) {
-            boolean bundled = Conscrypt.isAvailable();
-            SSLContext tls = bundled ? SSLContext.getInstance("TLS", Conscrypt.newProvider())
-                    : SSLContext.getInstance("TLSv1.2");
             try (InputStream x1 = app.getResources().openRawResource(R.raw.isrg_root_x1);
                  InputStream x2 = app.getResources().openRawResource(R.raw.isrg_root_x2)) {
-                tls.init(null, new TrustManager[]{MapTrust.create(x1, x2)}, null);
+                legacy = socketFactory(x1, x2);
             }
-            legacy = bundled ? tls.getSocketFactory() : new KitKatTls(tls.getSocketFactory());
         }
         connection.setSSLSocketFactory(legacy);
+    }
+
+    private static SSLSocketFactory socketFactory(InputStream... roots) throws Exception {
+        boolean kitKat = Build.VERSION.SDK_INT < 21;
+        boolean bundled = kitKat && Conscrypt.isAvailable();
+        SSLContext tls = bundled ? SSLContext.getInstance("TLS", Conscrypt.newProvider())
+                : SSLContext.getInstance(kitKat ? "TLSv1.2" : "TLS");
+        tls.init(null, new TrustManager[]{MapTrust.create(roots)}, null);
+        return kitKat && !bundled ? new KitKatTls(tls.getSocketFactory()) : tls.getSocketFactory();
     }
 
     private static final class KitKatTls extends SSLSocketFactory {

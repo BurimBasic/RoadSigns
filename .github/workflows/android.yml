@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p /tmp/roadsigns-test
-          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{CameraApproach,RoadCameras,DriveDisplay,LiveBadge,SignMatcher,RoadMatcher,RoadTrace,RoadRules,RoadZones,MapTile,OsmLimits,MapTrust,OfflineGps}.java tests/{CameraApproachTest,DriveDisplayTest,LiveBadgeTest,SignMatcherTest,RoadMatcherTest,RoadTraceTest,MapTileTest,MapTrustTest,OfflineGpsTest,RoadDiagnosticTest}.java
+          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{CameraApproach,RoadCameras,DriveDisplay,LiveBadge,TrafficCities,SignMatcher,RoadMatcher,RoadTrace,RoadRules,RoadZones,MapTile,OsmLimits,MapTrust,OfflineGps}.java tests/{CameraApproachTest,DriveDisplayTest,LiveBadgeTest,SignMatcherTest,RoadMatcherTest,RoadTraceTest,MapTileTest,MapTrustTest,OfflineGpsTest,RoadDiagnosticTest}.java
           java -cp /tmp/roadsigns-test SignMatcherTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.DriveDisplayTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.LiveBadgeTest
@@ -40,8 +40,9 @@ jobs:
         run: |
           curl --fail --silent --show-error --location https://repo.maven.apache.org/maven2/net/sf/kxml/kxml2/2.3.0/kxml2-2.3.0.jar -o /tmp/roadsigns-kxml2.jar
           echo 'f264dd9f79a1fde10ce5ecc53221eff24be4c9331c830b7d52f2f08a7b633de2  /tmp/roadsigns-kxml2.jar' | sha256sum -c -
-          javac -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{OverpassRoadParser,RoadsideSigns}.java tests/OverpassRoadParserTest.java
+          javac -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{OverpassRoadParser,RoadsideSigns,TrafficXml}.java tests/{OverpassRoadParserTest,TrafficCityTest}.java
           java -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test io.github.burimbasic.roadsigns.OverpassRoadParserTest
+          java -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test io.github.burimbasic.roadsigns.TrafficCityTest app/src/main/res/raw/traffic_cities.tsv
       - run: gradle --no-daemon :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
