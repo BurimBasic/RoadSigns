@@ -2,8 +2,6 @@ package io.github.burimbasic.roadsigns;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.net.ConnectivityManager;
-import android.net.NetworkInfo;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.util.Xml;
@@ -35,20 +33,21 @@ final class LiveConditions {
     private final Context app;
     private final SharedPreferences prefs;
     private final Handler handler;
+    private final NetworkState network;
     private final Source<LiveBadge.Weather> weather = new Source<>(5_000, LiveBadge.WEATHER_MAX_AGE_SECONDS);
     private final Source<Integer> traffic = new Source<>(2_000, LiveBadge.TRAFFIC_MAX_AGE_SECONDS);
     private boolean closed;
     private double lat = Double.NaN, lon = Double.NaN;
     private long positionAt;
-    private boolean connected;
     private TrafficCities cities;
     private boolean citiesLoaded;
     private int city;
 
-    LiveConditions(Context app, SharedPreferences prefs, Handler handler) {
+    LiveConditions(Context app, SharedPreferences prefs, Handler handler, NetworkState network) {
         this.app = app.getApplicationContext();
         this.prefs = prefs;
         this.handler = handler;
+        this.network = network;
     }
 
     void update(double latitude, double longitude) {
@@ -56,10 +55,7 @@ final class LiveConditions {
         lat = latitude;
         lon = longitude;
         positionAt = SystemClock.elapsedRealtime();
-        ConnectivityManager manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
-        NetworkInfo network = manager == null ? null : manager.getActiveNetworkInfo();
-        connected = network != null && network.isConnected();
-        if (!connected) return;
+        if (!network.available()) return;
         if (prefs.getBoolean(SHOW_WEATHER, true)) {
             schedule(weather, WEATHER_URL, null,
                     "&current=temperature_2m,weather_code,is_day&temperature_unit=celsius&timeformat=unixtime&forecast_days=1",
@@ -111,7 +107,7 @@ final class LiveConditions {
 
     private <T> T current(Source<T> source, String endpoint, boolean cityWide) {
         Record<T> saved = source.cached;
-        if (!connected || SystemClock.elapsedRealtime() - positionAt > 10_000 || saved == null
+        if (!network.available() || SystemClock.elapsedRealtime() - positionAt > 10_000 || saved == null
                 || !endpoint.equals(saved.endpoint) || !LiveBadge.fresh(saved.observed, nowSeconds(), source.maxAge)
                 || (!cityWide && RoadMatcher.distance(lat, lon, saved.lat, saved.lon) > source.rangeMeters)) return null;
         return saved.value;
@@ -167,7 +163,7 @@ final class LiveConditions {
             connection.setConnectTimeout(6000);
             connection.setReadTimeout(7000);
             connection.setRequestProperty("Accept", "application/json, application/xml, text/xml");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.4 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.5 (+https://github.com/BurimBasic/RoadSigns)");
             if (connection.getResponseCode() != 200) throw new IOException("Feed unavailable");
             try (InputStream input = connection.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                 byte[] block = new byte[1024];

@@ -1,8 +1,6 @@
 package io.github.burimbasic.roadsigns;
 
 import android.content.Context;
-import android.net.ConnectivityManager;
-import android.net.NetworkInfo;
 import android.util.Xml;
 import android.util.Log;
 import org.xmlpull.v1.XmlPullParserException;
@@ -46,7 +44,7 @@ final class OnlineRoads {
         cache = new RoadCache(app);
     }
 
-    boolean contains(String name) {
+    private boolean contains(String name) {
         return app.getDatabasePath(cache.bestName(name)).isFile();
     }
 
@@ -74,11 +72,9 @@ final class OnlineRoads {
         });
     }
 
+    // Called after the asynchronous connectivity snapshot confirms a connection.
     void request(MapTile tile) {
         if (containsCurrentData(tile.name)) return;
-        ConnectivityManager manager = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
-        NetworkInfo network = manager == null ? null : manager.getActiveNetworkInfo();
-        if (network == null || !network.isConnected()) return;
         long now = android.os.SystemClock.elapsedRealtime();
         synchronized (ACTIVE) {
             Retry retry = RETRY.get(tile.name);
@@ -93,12 +89,13 @@ final class OnlineRoads {
         }
     }
 
-    List<RoadMatcher.Segment> nearby(double lat, double lon) {
+    /** Null means the cache has no cell covering this position. */
+    List<RoadMatcher.Segment> cachedNearby(double lat, double lon) {
         synchronized (RoadCache.LOCK) {
-            MapTile tile = MapTile.at(lat, lon);
-            if (tile == null || !contains(tile.name)) {
+            MapTile tile = MapTile.cachedAt(lat, lon, this::contains);
+            if (tile == null) {
                 close();
-                return Collections.emptyList();
+                return null;
             }
             String name = cache.bestName(tile.name);
             if (!name.equals(currentName)) {

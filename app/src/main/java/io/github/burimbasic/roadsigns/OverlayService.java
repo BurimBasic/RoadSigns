@@ -38,6 +38,10 @@ public final class OverlayService extends Service implements LocationListener {
     private OnlineRoads online;
     private OfflineArea offlineArea;
     private LiveConditions conditions;
+    private NetworkState network;
+    private static NetworkState sharedNetwork;
+    private static final java.util.concurrent.Executor CONNECTIVITY_WORKER =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private WindowManager.LayoutParams layout;
     private Location lastFix;
     private long previewUntil;
@@ -79,7 +83,17 @@ public final class OverlayService extends Service implements LocationListener {
         online = new OnlineRoads(this);
         online.maintainCache();
         offlineArea = new OfflineArea(prefs, online);
-        conditions = new LiveConditions(this, prefs, handler);
+        if (sharedNetwork == null) {
+            Context app = getApplicationContext();
+            sharedNetwork = new NetworkState(CONNECTIVITY_WORKER, SystemClock::elapsedRealtime, () -> {
+                android.net.ConnectivityManager manager = (android.net.ConnectivityManager)
+                        app.getSystemService(Context.CONNECTIVITY_SERVICE);
+                android.net.NetworkInfo active = manager == null ? null : manager.getActiveNetworkInfo();
+                return active != null && active.isConnected();
+            });
+        }
+        network = sharedNetwork;
+        conditions = new LiveConditions(this, prefs, handler, network);
         windows = (WindowManager)getSystemService(WINDOW_SERVICE);
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);
     }
@@ -164,7 +178,8 @@ public final class OverlayService extends Service implements LocationListener {
         boolean fresh = l != null && age >= 0 && age <= 3000;
         double kmh = fresh && l.hasSpeed() ? l.getSpeed() * 3.6 : Double.NaN;
         boolean driving = kmh >= DriveDisplay.START_KMH;
-        if (auto) offlineArea.poll(l, age);
+        if (auto || prefs.getBoolean(SHOW_SPEED, false)) network.poll();
+        if (auto) offlineArea.poll(l, age, network.available());
         long fixTime = fresh ? l.getElapsedRealtimeNanos() / 1000000 : 0;
         boolean active = driveDisplay.update(kmh, fixTime);
         if (!active) {
@@ -211,16 +226,16 @@ public final class OverlayService extends Service implements LocationListener {
                     noSign(problem, true, true, kmh, demo);
                     return;
                 }
-                MapTile tile = auto ? MapTile.at(fix.lat, fix.lon) : null;
-                if (auto && (tile == null || !online.contains(tile.name))) {
+                List<RoadMatcher.Segment> segments = auto
+                        ? online.cachedNearby(fix.lat, fix.lon) : roads.nearby(fix.lat, fix.lon);
+                if (segments == null) {
                     roadTrace.reset();
                     noSign("Current map cell is not stored offline", true, true, kmh, demo);
                     return;
                 }
                 if (traceAuto != auto) roadTrace.reset();
                 traceAuto = auto;
-                RoadMatcher.Match match = roadTrace.update(fix, fixTime,
-                        auto ? online.nearby(fix.lat, fix.lon) : roads.nearby(fix.lat, fix.lon), maxAccuracy);
+                RoadMatcher.Match match = roadTrace.update(fix, fixTime, segments, maxAccuracy);
                 rules = match.rules;
                 camera = match.camera;
                 matchReason = match.reason;

@@ -6,6 +6,11 @@ import java.util.Set;
 
 final class MapTile {
     private static final double STEP = 0.045;
+    // The first cache format fetched a 330 m margin. Keep 78 m of
+    // that margin clear so the entire matching radius is present.
+    private static final double LEGACY_MARGIN = .003;
+    private static final double LOOKUP_PADDING = .00070;
+    interface Availability { boolean contains(String name); }
     final String name;
     final double south, west, north, east;
     private final double centerLat, centerLon;
@@ -26,6 +31,38 @@ final class MapTile {
         int columns = columns(row);
         int column = Math.min(columns - 1, (int) Math.floor((lon + 180) * columns / 360));
         return of(row, column);
+    }
+
+    static MapTile cachedAt(double lat, double lon, Availability cache) {
+        MapTile primary = at(lat, lon);
+        if (primary == null || cache.contains(primary.name)) return primary;
+        int row = (int) Math.floor((lat + 90) / STEP);
+        MapTile nearest = null;
+        double bestRoom = -1;
+        for (int r = row - 1; r <= row + 1; r++) {
+            int columns = columns(r);
+            int col = Math.min(columns - 1, (int) Math.floor((lon + 180) * columns / 360));
+            for (int c = Math.max(0, col - 1); c <= Math.min(columns - 1, col + 1); c++) {
+                MapTile candidate = of(r, c);
+                if (candidate.name.equals(primary.name)) continue;
+                double room = candidate.legacyRoom(lat, lon);
+                if (room >= LOOKUP_PADDING && room > bestRoom && cache.contains(candidate.name)) {
+                    nearest = candidate;
+                    bestRoom = room;
+                }
+            }
+        }
+        return nearest;
+    }
+
+    private double legacyRoom(double lat, double lon) {
+        double scale = Math.cos(Math.toRadians(centerLat));
+        double halfWidth = 180.0 / columns((int) Math.floor((centerLat + 90) / STEP));
+        double lo = Math.max(-180, centerLon - halfWidth - LEGACY_MARGIN / scale);
+        double hi = Math.min(180, centerLon + halfWidth + LEGACY_MARGIN / scale);
+        double horizontal = Math.min(lon - lo, hi - lon) * scale;
+        double vertical = STEP / 2 + LEGACY_MARGIN - Math.abs(lat - centerLat);
+        return Math.min(horizontal, vertical);
     }
 
     private static int columns(int row) {

@@ -42,6 +42,22 @@ public final class MapTileTest {
         check(!MapTile.nearby(lat, lon, 0).contains(south.name));
         check(MapTile.nearby(lat, lon, Double.NaN).contains(tile.name));
         check(MapTile.nearby(30, 179.99, 90).contains(MapTile.at(30, -179.95).name));
+        MapTile lower = MapTile.at(55.2, 37.2);
+        double seam = lower.north - .005;
+        MapTile upper = MapTile.at(seam + .0005, 37.2);
+        check(!upper.name.equals(lower.name));
+        check(MapTile.cachedAt(seam + .0005, 37.2, lower.name::equals).name.equals(lower.name));
+        check(MapTile.cachedAt(seam + .0005, 37.2, name -> true).name.equals(upper.name));
+        check(MapTile.cachedAt(seam + .0025, 37.2, lower.name::equals) == null);
+        check(MapTile.cachedAt(seam + .0005, 37.2, name -> false) == null);
+        // East/west margins overlap within a latitude band as well.
+        MapTile next = MapTile.at(lat, lon + .08);
+        MapTile currentSide = MapTile.at(lat, (next.east + next.west) / 2);
+        double longitudeSeam = currentSide.east - .005 / Math.cos(Math.toRadians((next.north + next.south) / 2));
+        double across = longitudeSeam + .0005;
+        check(!MapTile.at(lat, across).name.equals(currentSide.name));
+        check(MapTile.cachedAt(lat, across, currentSide.name::equals).name.equals(currentSide.name));
+        check(MapTile.cachedAt(30, 180, MapTile.at(30, -180).name::equals) == null);
         System.out.println("Automatic area and GPS download ordering checks passed");
     }
 }

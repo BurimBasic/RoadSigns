@@ -23,10 +23,11 @@ jobs:
         shell: bash
         run: |
           mkdir -p /tmp/roadsigns-test
-          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{CameraApproach,RoadCameras,DriveDisplay,LiveBadge,TrafficCities,SignMatcher,RoadMatcher,RoadTrace,RoadRules,RoadZones,MapTile,OsmLimits,MapTrust,OfflineGps}.java tests/{CameraApproachTest,DriveDisplayTest,LiveBadgeTest,SignMatcherTest,RoadMatcherTest,RoadTraceTest,MapTileTest,MapTrustTest,OfflineGpsTest,RoadDiagnosticTest}.java
+          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{CameraApproach,RoadCameras,DriveDisplay,NetworkState,LiveBadge,TrafficCities,SignMatcher,RoadMatcher,RoadTrace,RoadRules,RoadZones,MapTile,OsmLimits,MapTrust,OfflineGps}.java tests/{CameraApproachTest,DriveDisplayTest,NetworkStateTest,LiveBadgeTest,SignMatcherTest,RoadMatcherTest,RoadTraceTest,MapTileTest,MapTrustTest,OfflineGpsTest,RoadDiagnosticTest}.java
           java -cp /tmp/roadsigns-test SignMatcherTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.DriveDisplayTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.LiveBadgeTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.NetworkStateTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.CameraApproachTest
           java -cp /tmp/roadsigns-test RoadMatcherTest
           java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.RoadTraceTest

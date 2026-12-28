@@ -31,7 +31,7 @@ final class OfflineArea {
         prefs.edit().remove(REQUEST).remove(ACTIVE).putString(STATUS, "Offline area download cancelled").apply();
     }
 
-    void poll(Location fix, long ageMs) {
+    void poll(Location fix, long ageMs, boolean connected) {
         long now = SystemClock.elapsedRealtime();
         if (now - lastPoll < POLL_MS) return;
         lastPoll = now;
@@ -59,11 +59,11 @@ final class OfflineArea {
                     .putString(CENTER, lat + "," + lon).remove(REQUEST).apply();
         }
         Set<String> candidates = new HashSet<>(active);
-        if (waiting == null) {
+        if (connected && waiting == null) {
             if (active.isEmpty() || !Double.isNaN(bearing)) candidates.addAll(MapTile.nearby(lat, lon, bearing));
             MapTile here = MapTile.at(lat, lon);
             if (here != null) candidates.add(here.name);
-        } else if (!active.isEmpty()) {
+        } else if (connected && !active.isEmpty()) {
             String[] center = prefs.getString(CENTER, "").split(",");
             if (center.length == 2) {
                 try {
@@ -92,6 +92,7 @@ final class OfflineArea {
         } else if (!active.isEmpty()) {
             status("Offline area · " + progress);
         }
+        if (!connected) return;
         for (String name : candidates) {
             if (roads.containsCurrentData(name) || !roads.retryDue(name)) continue;
             MapTile tile = MapTile.named(name);
