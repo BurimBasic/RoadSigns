@@ -335,8 +335,11 @@ final class OnlineRoads {
             } catch (MapFailure e) {
                 attempt.failure = e.getMessage();
                 attempt.cooldown = e.retryMs;
-            } catch (IOException | RuntimeException e) {
+            } catch (IOException e) {
                 attempt.failure = "network error (" + e.getClass().getSimpleName() + ")";
+            } catch (Exception e) {
+                attempt.failure = "map connection failed (" + e.getClass().getSimpleName() + ")";
+                attempt.cooldown = SAVE_RETRY_MS;
             } finally {
                 if (attempt.cancelled) attempt.file.delete();
             }
@@ -381,7 +384,7 @@ final class OnlineRoads {
         }
     }
 
-    private long downloadFrom(Attempt attempt, byte[] body) throws IOException {
+    private long downloadFrom(Attempt attempt, byte[] body) throws Exception {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(ENDPOINTS[attempt.source]).openConnection();
         attempt.connection = connection;
         try {
