@@ -211,9 +211,12 @@ final class OnlineRoads {
     void installBundledCells() {
         WORKER.execute(() -> {
             try {
+                // AAPT expands assets ending in .gz while packaging them.
+                String suffix = ".csv.gz.asset";
                 for (String file : app.getAssets().list("offline")) {
-                    if (!file.matches("auto-road-v1-[0-9]+-[0-9]+[.]db[.]csv[.]gz")) continue;
-                    String name = file.substring(0, file.length() - ".csv.gz".length());
+                    if (!file.endsWith(suffix)) continue;
+                    String name = file.substring(0, file.length() - suffix.length());
+                    if (!name.matches("auto-road-v1-[0-9]+-[0-9]+[.]db")) continue;
                     if (containsCurrentData(name)) continue;
                     synchronized (RoadCache.LOCK) {
                         String blocked = cache.makeRoom(0, RoadCache.STAGING_SPACE, cache.bestName(name));
