@@ -102,11 +102,10 @@ public final class RoadMatcher {
         String problem = fixProblem(fix, maxAccuracy);
         if (problem != null) return new Match(RoadRules.NONE, problem);
         if (segments.isEmpty()) return new Match(RoadRules.NONE, "No road segments nearby in the downloaded map");
-        double longitudeScale = METERS_PER_DEGREE * Math.cos(Math.toRadians(fix.lat));
-        double heading = Math.toRadians(fix.heading);
-        double headingEast = Math.sin(heading);
-        double headingNorth = Math.cos(heading);
-        double headingThreshold = Math.cos(Math.toRadians(MAX_HEADING_ERROR));
+        return matchCandidates(candidates(fix, segments), fix.accuracy);
+    }
+
+    static Match matchCandidates(List<Candidate> candidates, double accuracy) {
         RoadRules common = null;
         boolean speedConflict = false;
         int firstSpeed = -1;
@@ -116,41 +115,23 @@ public final class RoadMatcher {
         double nearestApproach = Double.POSITIVE_INFINITY;
         List<CameraApproach> cameras = new ArrayList<>();
         List<Double> cameraOffsets = new ArrayList<>();
-        for (Segment segment : segments) {
-            double ax = longitudeDelta(segment.lonA, fix.lon) * longitudeScale;
-            double ay = (segment.latA - fix.lat) * METERS_PER_DEGREE;
-            double dx = (segment.lonB - segment.lonA) * longitudeScale;
-            double dy = (segment.latB - segment.latA) * METERS_PER_DEGREE;
-            double lengthSquared = dx * dx + dy * dy;
-            double projection = -(ax * dx + ay * dy) / lengthSquared;
-            double clamped = Math.max(0, Math.min(1, projection));
-            double distance = Math.hypot(ax + clamped * dx, ay + clamped * dy);
-            if (distance > MAX_OFFSET + fix.accuracy) continue;
-
-            double length = Math.sqrt(lengthSquared);
-            // A nearby continuation ahead or behind is not an alternative road unless
-            // the GPS uncertainty actually reaches the end of that segment.
-            if (Math.abs(projection - clamped) * length > fix.accuracy) continue;
-            double alignment = (dx * headingEast + dy * headingNorth) / length;
-            if (Math.abs(alignment) < headingThreshold) continue;
-            RoadRules rules = alignment >= 0 ? segment.forward : segment.backward;
-            if (rules.speed < 0) continue;
-            boolean approach = projection >= 0 && projection <= 1
-                    && (alignment >= 0 ? 1 - projection : projection) * length <= 90;
-            boolean projects = projection >= 0 && projection <= 1;
-            boolean onCandidate = projects && distance <= MAX_OFFSET;
-            if (projects) {
-                CameraApproach path = alignment >= 0 ? segment.forwardCamera : segment.backwardCamera;
-                double meters = path == null ? 0 : path.distance + (alignment >= 0 ? 1 - projection : projection) * length;
+        for (Candidate candidate : candidates) {
+            Segment segment = candidate.segment;
+            RoadRules rules = candidate.forward ? segment.forward : segment.backward;
+            boolean approach = candidate.projected && candidate.remaining() <= 90;
+            boolean onCandidate = candidate.onRoad();
+            if (candidate.projected) {
+                CameraApproach path = candidate.forward ? segment.forwardCamera : segment.backwardCamera;
+                double meters = path == null ? 0 : path.distance + candidate.remaining();
                 cameras.add(meters > 0 && meters <= CameraApproach.MAX_METERS ? new CameraApproach(path.id, meters) : null);
-                cameraOffsets.add(distance);
+                cameraOffsets.add(candidate.offset);
             }
             if (onCandidate) {
                 List<String> signs = !approach ? Collections.emptyList()
-                        : alignment >= 0 ? segment.forwardPoints : segment.backwardPoints;
+                        : candidate.forward ? segment.forwardPoints : segment.backwardPoints;
                 approaches.add(signs);
-                approachDistances.add(distance);
-                nearestApproach = Math.min(nearestApproach, distance);
+                approachDistances.add(candidate.offset);
+                nearestApproach = Math.min(nearestApproach, candidate.offset);
             }
             if (firstSpeed < 0) firstSpeed = rules.speed;
             else if (rules.speed != firstSpeed) speedConflict = true;
@@ -165,12 +146,62 @@ public final class RoadMatcher {
         }
         if (common != null && point != null) common = common.withPoints(point);
         if (!onSegment || common == null) return new Match(RoadRules.NONE, "GPS position and direction did not match a road");
-        CameraApproach camera = agreedCamera(cameras, cameraOffsets, nearestApproach + Math.max(5, fix.accuracy));
+        CameraApproach camera = agreedCamera(cameras, cameraOffsets, nearestApproach + Math.max(5, accuracy));
         if (speedConflict && !common.hasSigns()) {
             return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits", camera);
         }
         if (!common.hasSigns()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map", camera);
         return new Match(common, null, camera);
+    }
+
+    static final class Candidate {
+        final Segment segment;
+        final boolean forward, projected;
+        final double offset, progress, length;
+
+        Candidate(Segment segment, boolean forward, double projection, double clamped, double offset, double length) {
+            this.segment = segment;
+            this.forward = forward;
+            this.projected = projection >= 0 && projection <= 1;
+            this.offset = offset;
+            this.length = length;
+            this.progress = (forward ? clamped : 1 - clamped) * length;
+        }
+
+        boolean onRoad() { return projected && offset <= MAX_OFFSET; }
+        double remaining() { return length - progress; }
+    }
+
+    static List<Candidate> candidates(SignMatcher.Fix fix, List<Segment> segments) {
+        double scale = METERS_PER_DEGREE * Math.cos(Math.toRadians(fix.lat));
+        double heading = Math.toRadians(fix.heading);
+        double east = Math.sin(heading), north = Math.cos(heading);
+        double threshold = Math.cos(Math.toRadians(MAX_HEADING_ERROR));
+        List<Candidate> found = new ArrayList<>();
+        for (Segment segment : segments) {
+            double ax = longitudeDelta(segment.lonA, fix.lon) * scale;
+            double ay = (segment.latA - fix.lat) * METERS_PER_DEGREE;
+            double dx = (segment.lonB - segment.lonA) * scale;
+            double dy = (segment.latB - segment.latA) * METERS_PER_DEGREE;
+            double lengthSquared = dx * dx + dy * dy;
+            double length = Math.sqrt(lengthSquared);
+            double projection = -(ax * dx + ay * dy) / lengthSquared;
+            double clamped = Math.max(0, Math.min(1, projection));
+            double distance = Math.hypot(ax + clamped * dx, ay + clamped * dy);
+            if (distance > MAX_OFFSET + fix.accuracy || Math.abs(projection - clamped) * length > fix.accuracy) continue;
+            double alignment = (dx * east + dy * north) / length;
+            if (Math.abs(alignment) < threshold) continue;
+            boolean forward = alignment >= 0;
+            if ((forward ? segment.forward : segment.backward).speed >= 0) {
+                found.add(new Candidate(segment, forward, projection, clamped, distance, length));
+            }
+        }
+        return found;
+    }
+
+    static double distance(double latA, double lonA, double latB, double lonB) {
+        return METERS_PER_DEGREE * Math.hypot(latB - latA,
+                longitudeDelta(lonB, lonA) * Math.cos(Math.toRadians((latA + latB) / 2)));
     }
 
     private static CameraApproach agreedCamera(List<CameraApproach> candidates, List<Double> offsets,

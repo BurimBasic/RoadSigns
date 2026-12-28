@@ -42,6 +42,8 @@ public final class OverlayService extends Service implements LocationListener {
     private long previewUntil;
     private boolean listening;
     private final DriveDisplay driveDisplay = new DriveDisplay();
+    private final RoadTrace roadTrace = new RoadTrace();
+    private boolean traceAuto;
     private final CameraApproach.SoundGate cameraSound = new CameraApproach.SoundGate();
     private ToneGenerator chime;
     private long limitFixTime = -1;
@@ -164,6 +166,7 @@ public final class OverlayService extends Service implements LocationListener {
         long fixTime = fresh ? l.getElapsedRealtimeNanos() / 1000000 : 0;
         boolean active = driveDisplay.update(kmh, fixTime);
         if (!active) {
+            roadTrace.reset();
             if (DriveDisplay.validSpeed(kmh)) {
                 heldSigns = java.util.Collections.emptyList();
                 confirmedLimit = 0;
@@ -179,11 +182,13 @@ public final class OverlayService extends Service implements LocationListener {
             return;
         }
         if (!driving) {
+            roadTrace.reset();
             present(heldSigns, demo, kmh, 0, null);
             signStatus("Holding last signs at low speed", false);
             return;
         }
         if (!l.hasAccuracy() || !l.hasBearing()) {
+            roadTrace.reset();
             noSign(!l.hasAccuracy() ? "GPS accuracy unavailable" : "GPS direction unavailable", true, true, kmh, demo);
             return;
         }
@@ -198,20 +203,25 @@ public final class OverlayService extends Service implements LocationListener {
             if (auto || roadMode) {
                 String problem = RoadMatcher.fixProblem(fix, maxAccuracy);
                 if (problem != null) {
+                    roadTrace.reset();
                     noSign(problem, true, true, kmh, demo);
                     return;
                 }
                 MapTile tile = auto ? MapTile.at(fix.lat, fix.lon) : null;
                 if (auto && (tile == null || !online.contains(tile.name))) {
+                    roadTrace.reset();
                     noSign("Current map cell is not stored offline", true, true, kmh, demo);
                     return;
                 }
-                RoadMatcher.Match match = RoadMatcher.match(fix,
+                if (traceAuto != auto) roadTrace.reset();
+                traceAuto = auto;
+                RoadMatcher.Match match = roadTrace.update(fix, fixTime,
                         auto ? online.nearby(fix.lat, fix.lon) : roads.nearby(fix.lat, fix.lon), maxAccuracy);
                 rules = match.rules;
                 camera = match.camera;
                 matchReason = match.reason;
             } else {
+                roadTrace.reset();
                 List<SignMatcher.Sign> candidates = store.nearby(fix.lat, fix.lon);
                 SignMatcher.Sign sign = SignMatcher.match(fix, candidates, maxAccuracy);
                 if (sign == null) {
@@ -221,6 +231,7 @@ public final class OverlayService extends Service implements LocationListener {
                 rules = new RoadRules(sign.limit, false, 0);
             }
         } catch (RuntimeException e) {
+            roadTrace.reset();
             noSign("Could not read map data (" + e.getClass().getSimpleName() + ")", true, true, kmh, demo);
             return;
         }

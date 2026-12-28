@@ -503,6 +503,12 @@ public final class SettingsActivity extends Activity {
         prefs.registerOnSharedPreferenceChangeListener(statusListener);
         watchGps();
         uiHandler.post(gpsTick);
+        try {
+            OverlayService.startIfEnabled(this);
+        } catch (RuntimeException e) {
+            prefs.edit().putString(OverlayService.SIGN_STATUS,
+                    "Could not start overlay (" + e.getClass().getSimpleName() + ")").apply();
+        }
         refresh();
     }
 
