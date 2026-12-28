@@ -67,7 +67,7 @@ final class RoadRules {
 
     static boolean isParking(String code) {
         return "RU:3.27".equals(code) || "RU:3.28".equals(code) || "RU:3.29".equals(code)
-                || "RU:3.30".equals(code) || "RU:6.4".equals(code) || "RU:8.8".equals(code)
+                || "RU:3.30".equals(code) || "RU:8.8".equals(code)
                 || PAID_PARKING.equals(code);
     }
 

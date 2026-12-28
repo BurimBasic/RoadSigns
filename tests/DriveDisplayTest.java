@@ -31,6 +31,8 @@ public final class DriveDisplayTest {
         expect(DriveDisplay.slotCenter(350, 80, 10, 0, true) == 40
                 && DriveDisplay.slotCenter(350, 80, 10, 1, true) == 130, "left-side order");
 
+        expect(!RoadRules.isParking("RU:6.4"), "the parking sign alone is not a paid parking restriction");
+        expect(RoadRules.isParking(RoadRules.PAID_PARKING), "paid parking is curb-only");
         expect(DriveDisplay.overspeed(65, 60, 5, 15) == 0, "first threshold inclusive");
         expect(DriveDisplay.overspeed(65.01, 60, 5, 15) == 1, "over first threshold");
         expect(DriveDisplay.overspeed(75, 60, 5, 15) == 1, "second threshold inclusive");
