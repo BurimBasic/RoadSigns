@@ -57,10 +57,18 @@ final class RoadRules {
         if (isYield(code)) return 1;
         if (code.equals("RU:3.1") || code.equals("no_entry")) return 2;
         if (code.startsWith("speed=") || code.startsWith("RU:3.24[")) return 3;
-        if (code.equals("RU:3.27") || code.equals("RU:3.28")) return 6;
+        if (isParking(code)) return 6;
         if (code.startsWith("RU:3.") || code.startsWith("RU:4.") || code.startsWith("weight=") || code.startsWith("overtaking=")) return 4;
         if (code.startsWith("RU:1.") || code.contains("ahead") || code.equals("hazard")) return 5;
         return 6;
+    }
+
+    static final String PAID_PARKING = "paid_parking";
+
+    static boolean isParking(String code) {
+        return "RU:3.27".equals(code) || "RU:3.28".equals(code) || "RU:3.29".equals(code)
+                || "RU:3.30".equals(code) || "RU:6.4".equals(code) || "RU:8.8".equals(code)
+                || PAID_PARKING.equals(code);
     }
 
     static boolean isStop(String code) {
@@ -127,13 +135,26 @@ final class RoadRules {
         }
         // A right-hand-traffic driver sees the right curb in the travel direction,
         // which is OSM's left curb when travelling backwards along the way.
-        String side = "parking:" + ("forward".equals(direction) ? "right" : "left") + ":restriction";
-        String both = "parking:both:restriction";
-        if (!tags.containsKey(side + ":conditional") && !tags.containsKey(both + ":conditional")) {
-            String parking = tags.containsKey(side) ? tags.get(side) : tags.get(both);
+        String curb = "parking:" + ("forward".equals(direction) ? "right" : "left");
+        String both = "parking:both";
+        String restriction = curb + ":restriction";
+        if (!tags.containsKey(restriction + ":conditional") && !tags.containsKey(both + ":restriction:conditional")) {
+            String parking = tags.containsKey(restriction) ? tags.get(restriction) : tags.get(both + ":restriction");
+            if (parking == null && !tags.containsKey(curb) && !tags.containsKey(both)) {
+                String relative = "forward".equals(direction) ? "right" : "left";
+                String legacy = "parking:condition:" + relative;
+                if (!tags.containsKey(legacy + ":conditional") && !tags.containsKey("parking:condition:both:conditional")) {
+                    parking = tags.containsKey(legacy) ? tags.get(legacy) : tags.get("parking:condition:both");
+                }
+            }
             if ("no_stopping".equals(parking)) signs.add("RU:3.27");
             if ("no_parking".equals(parking)) signs.add("RU:3.28");
         }
+        String provision = tags.containsKey(curb) ? tags.get(curb) : tags.get(both);
+        String fee = tags.containsKey(curb + ":fee") ? tags.get(curb + ":fee") : tags.get(both + ":fee");
+        if (("lane".equals(provision) || "street_side".equals(provision) || "on_kerb".equals(provision))
+                && "yes".equals(fee) && !tags.containsKey(curb + ":fee:conditional")
+                && !tags.containsKey(both + ":fee:conditional")) signs.add(PAID_PARKING);
         return signs;
     }
 
@@ -201,7 +222,11 @@ final class RoadRules {
 
     private static List<String> signsWithValues(String raw, Map<String, String> tags) {
         List<String> source = mappedSigns(raw);
-        // Keep qualified signs out of the overlay until the plate can travel with them.
+        // The parking sign and its fee plate have a joint rendering.
+        if (source.size() == 2 && source.contains("RU:6.4") && source.contains("RU:8.8")) {
+            return Collections.singletonList(PAID_PARKING);
+        }
+        // Keep other qualified signs out until the plate can travel with them.
         for (String code : source) if (code.startsWith("RU:8.")) return Collections.emptyList();
         List<String> signs = new ArrayList<>();
         int speed = tags.containsKey("maxspeed:conditional") ? 0 : OsmLimits.numericSpeed(tags.get("maxspeed"));

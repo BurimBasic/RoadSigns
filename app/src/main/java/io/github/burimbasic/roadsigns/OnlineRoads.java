@@ -20,22 +20,27 @@ final class OnlineRoads {
     private static final int MAX_XML = 32 * 1024 * 1024;
     static final String DOWNLOAD_PROGRESS = "road_download_progress";
     static final String LAST_DOWNLOAD = "road_last_download_bytes";
-    private static final long RETRY_MS = 120000;
-    private static final long TIMEOUT_RETRY_MS = 30000;
+    private static final long RETRY_MS = 5000;
+    private static final long SAVE_RETRY_MS = 30000;
     private static final long RATE_LIMIT_MS = 600000;
+    private static final String[] HOSTS = {"Dresel", "VK Maps", "Private.coffee"};
     private static final String[] ENDPOINTS = {
+            "https://ovp.dresel.systems/api/interpreter",
             "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"
     };
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService DISCONNECT = Executors.newSingleThreadExecutor();
+    private static final ExecutorService MIRRORS = Executors.newFixedThreadPool(2);
     private static final Set<String> ACTIVE = new HashSet<>();
-    private static final Map<String, Retry> RETRY = new LinkedHashMap<>();
-    // Only the single download worker reads and writes per-source cooldowns.
+    private static final Map<String, Long> RETRY = new LinkedHashMap<>();
+    // Mirror coordination runs on the single map worker.
     private static final long[] SOURCE_READY_AT = new long[ENDPOINTS.length];
-    private static long lastStart = -30000;
+    private static int preferredSource;
+    private static long lastStart = -RETRY_MS;
     private final Context app;
+    private static volatile boolean backgroundSpace = true;
     private final RoadCache cache;
-    private long nextProgress;
     private RoadStore current;
     private String currentName;
 
@@ -56,10 +61,14 @@ final class OnlineRoads {
         return app.getDatabasePath(RoadCache.currentName(name)).length();
     }
 
+    boolean hasBackgroundSpace() {
+        return backgroundSpace;
+    }
+
     boolean retryDue(String name) {
         synchronized (ACTIVE) {
-            Retry retry = RETRY.get(name);
-            return retry == null || android.os.SystemClock.elapsedRealtime() >= retry.at;
+            Long retry = RETRY.get(name);
+            return retry == null || android.os.SystemClock.elapsedRealtime() >= retry;
         }
     }
 
@@ -68,6 +77,7 @@ final class OnlineRoads {
             synchronized (RoadCache.LOCK) {
                 cache.cleanStaging();
                 cache.makeRoom(0, 0, null);
+                backgroundSpace = cache.hasPrefetchSpace();
             }
         });
     }
@@ -77,8 +87,8 @@ final class OnlineRoads {
         if (containsCurrentData(tile.name)) return;
         long now = android.os.SystemClock.elapsedRealtime();
         synchronized (ACTIVE) {
-            Retry retry = RETRY.get(tile.name);
-            if (!ACTIVE.isEmpty() || now - lastStart < 30000 || (retry != null && now < retry.at)) return;
+            Long retry = RETRY.get(tile.name);
+            if (!ACTIVE.isEmpty() || now - lastStart < RETRY_MS || (retry != null && now < retry)) return;
             ACTIVE.add(tile.name);
             lastStart = now;
         }
@@ -127,22 +137,14 @@ final class OnlineRoads {
     private static void finish(MapTile tile, long retryMs) {
         synchronized (ACTIVE) {
             ACTIVE.remove(tile.name);
-            Retry previous = RETRY.remove(tile.name);
-            if (retryMs != 0) {
-                int step = retryMs == TIMEOUT_RETRY_MS && previous != null
-                        ? Math.min(2, previous.timeoutStep + 1) : 0;
-                if (retryMs == TIMEOUT_RETRY_MS) retryMs <<= step;
-                else step = -1;
-                RETRY.put(tile.name, new Retry(android.os.SystemClock.elapsedRealtime() + retryMs, step));
-            }
+            RETRY.remove(tile.name);
+            if (retryMs != 0) RETRY.put(tile.name, android.os.SystemClock.elapsedRealtime() + retryMs);
             if (RETRY.size() > 128) RETRY.remove(RETRY.keySet().iterator().next());
         }
     }
 
     private void fetch(MapTile tile) {
-        long retry = RETRY_MS;
-        String targetName = RoadCache.currentName(tile.name);
-        String staging = targetName + ".pending";
+        long retry = SAVE_RETRY_MS;
         File csv = null;
         try {
             synchronized (RoadCache.LOCK) {
@@ -152,36 +154,19 @@ final class OnlineRoads {
                     return;
                 }
             }
-            state("Downloading road area…");
             csv = File.createTempFile("roadsigns-area-", ".csv", app.getCacheDir());
             long downloaded = download(tile, csv);
             state("Saving road area…");
-            try {
-                app.deleteDatabase(staging);
-                try (RoadStore store = new RoadStore(app, staging)) {
-                    store.getWritableDatabase().setMaximumSize(RoadCache.MAX_TILE_BYTES);
-                    store.replace(new FileInputStream(csv), true);
-                }
-                synchronized (RoadCache.LOCK) {
-                    File pending = app.getDatabasePath(staging);
-                    String previous = cache.bestName(tile.name);
-                    String blocked = cache.makeRoom(pending.length(), 0, previous);
-                    if (blocked != null) {
-                        state(blocked);
-                        return;
-                    }
-                    File target = app.getDatabasePath(targetName);
-                    if (!pending.renameTo(target)) throw new IOException("Cache publish failed");
-                    // The newly published cell supersedes the older copy even
-                    // when the offline square pins this location.
-                    if (previous.equals(currentName)) close();
-                    cache.makeRoom(0, 0, null);
-                }
-            } catch (IOException | RuntimeException e) {
-                throw new MapFailure("Could not save offline map", e);
+            String blocked;
+            try (InputStream input = new FileInputStream(csv)) {
+                blocked = saveCell(tile.name, input);
+            }
+            if (blocked != null) {
+                state(blocked);
+                return;
             }
             app.getSharedPreferences(OverlayService.PREFS, 0).edit().putLong(LAST_DOWNLOAD, downloaded).apply();
-            state("Area saved for offline use");
+            state("Area saved for offline use · " + HOSTS[preferredSource]);
             retry = 0;
         } catch (MapFailure e) {
             retry = e.retryMs;
@@ -191,10 +176,67 @@ final class OnlineRoads {
             state("Map preparation failed (" + e.getClass().getSimpleName() + "); will retry");
         } finally {
             if (csv != null) csv.delete();
-            app.deleteDatabase(staging);
             app.getSharedPreferences(OverlayService.PREFS, 0).edit().remove(DOWNLOAD_PROGRESS).apply();
             finish(tile, retry);
         }
+    }
+
+    private String saveCell(String name, InputStream input) throws IOException {
+        String targetName = RoadCache.currentName(name);
+        String staging = targetName + ".pending";
+        try {
+            app.deleteDatabase(staging);
+            try (RoadStore store = new RoadStore(app, staging)) {
+                store.getWritableDatabase().setMaximumSize(RoadCache.MAX_TILE_BYTES);
+                store.replace(input, true);
+            }
+            synchronized (RoadCache.LOCK) {
+                File pending = app.getDatabasePath(staging);
+                String previous = cache.bestName(name);
+                String blocked = cache.makeRoom(pending.length(), 0, previous);
+                if (blocked != null) return blocked;
+                if (!pending.renameTo(app.getDatabasePath(targetName))) throw new IOException("Cache publish failed");
+                if (previous.equals(currentName)) close();
+                cache.makeRoom(0, 0, null);
+                backgroundSpace = cache.hasPrefetchSpace();
+                return null;
+            }
+        } catch (IOException | RuntimeException e) {
+            throw new MapFailure("Could not save offline map", e, SAVE_RETRY_MS);
+        } finally {
+            app.deleteDatabase(staging);
+        }
+    }
+
+    void installBundledCells() {
+        WORKER.execute(() -> {
+            try {
+                for (String file : app.getAssets().list("offline")) {
+                    if (!file.matches("auto-road-v1-[0-9]+-[0-9]+[.]db[.]csv[.]gz")) continue;
+                    String name = file.substring(0, file.length() - ".csv.gz".length());
+                    if (containsCurrentData(name)) continue;
+                    synchronized (RoadCache.LOCK) {
+                        String blocked = cache.makeRoom(0, RoadCache.STAGING_SPACE, cache.bestName(name));
+                        if (blocked != null) {
+                            state(blocked);
+                            return;
+                        }
+                    }
+                    try (InputStream data = new BoundedInput(new GZIPInputStream(
+                            app.getAssets().open("offline/" + file)), 16 * 1024 * 1024)) {
+                        String blocked = saveCell(name, data);
+                        if (blocked != null) {
+                            state(blocked);
+                            return;
+                        }
+                    }
+                    state("Bundled offline maps installed");
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.w("RoadSigns", "Bundled map import failed", e);
+                state("Could not install bundled offline maps");
+            }
+        });
     }
 
     private static String describeTlsFailure(javax.net.ssl.SSLException error) {
@@ -215,57 +257,141 @@ final class OnlineRoads {
 
     private long download(MapTile tile, File csv) throws Exception {
         byte[] body = ("data=" + URLEncoder.encode(tile.query(), "UTF-8")).getBytes("UTF-8");
-        String[] failures = new String[ENDPOINTS.length];
-        boolean timedOut = false;
+        CompletionService<Attempt> completion = new ExecutorCompletionService<>(MIRRORS);
+        List<Attempt> attempts = new ArrayList<>();
+        Queue<Integer> remaining = new ArrayDeque<>();
+        List<String> failures = new ArrayList<>();
         long earliestSource = Long.MAX_VALUE;
-        for (int i = 0; i < ENDPOINTS.length; i++) {
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (now < SOURCE_READY_AT[i]) {
-                failures[i] = "server cooldown";
-                earliestSource = Math.min(earliestSource, SOURCE_READY_AT[i]);
-                continue;
-            }
-            try {
-                nextProgress = 0;
-                return downloadFrom(ENDPOINTS[i], body, csv);
-            } catch (SourceBusy e) {
-                failures[i] = "HTTP " + e.code;
-                timedOut |= e.code == 504 && e.retryAfter == 0;
-                if (e.retryAfter > 0) {
-                    SOURCE_READY_AT[i] = android.os.SystemClock.elapsedRealtime() + e.retryAfter;
-                    earliestSource = Math.min(earliestSource, SOURCE_READY_AT[i]);
-                }
-            } catch (javax.net.ssl.SSLException e) {
-                failures[i] = describeTlsFailure(e);
-            } catch (SocketTimeoutException e) {
-                failures[i] = "timeout";
-                timedOut = true;
-            } catch (UnknownHostException e) {
-                failures[i] = "DNS lookup failed";
-            } catch (MapFailure e) {
-                failures[i] = e.getMessage();
-            } catch (IOException e) {
-                failures[i] = "network error (" + e.getClass().getSimpleName() + ")";
-            }
-            Log.w("RoadSigns", "Map source " + (i + 1) + ": " + failures[i]);
-        }
-        boolean allCooling = true;
         long now = android.os.SystemClock.elapsedRealtime();
-        for (long ready : SOURCE_READY_AT) allCooling &= ready > now;
-        long delay = allCooling ? Math.max(TIMEOUT_RETRY_MS + 1, earliestSource - now)
-                : timedOut ? TIMEOUT_RETRY_MS : RETRY_MS;
-        throw new MapFailure("Maps: " + failures[0] + " / " + failures[1], null, delay);
+        for (int step = 0; step < ENDPOINTS.length; step++) {
+            int source = (preferredSource + step) % ENDPOINTS.length;
+            if (now >= SOURCE_READY_AT[source]) remaining.add(source);
+            else earliestSource = Math.min(earliestSource, SOURCE_READY_AT[source]);
+        }
+        try {
+            if (!remaining.isEmpty()) {
+                startMirror(remaining.remove(), body, attempts, completion);
+                long hedgeAt = now + RETRY_MS;
+                int pending = 1;
+                while (pending != 0) {
+                    Future<Attempt> done;
+                    if (attempts.size() == 1 && !remaining.isEmpty()) {
+                        long pause = Math.max(0, hedgeAt - android.os.SystemClock.elapsedRealtime());
+                        done = completion.poll(pause, TimeUnit.MILLISECONDS);
+                        if (done == null) {
+                            startMirror(remaining.remove(), body, attempts, completion);
+                            pending++;
+                            continue;
+                        }
+                    } else {
+                        done = completion.take();
+                    }
+                    pending--;
+                    Attempt result = done.get();
+                    if (result.failure == null) {
+                        if (!result.file.renameTo(csv)) throw new IOException("Mirror result could not be staged");
+                        preferredSource = result.source;
+                        return result.bytes;
+                    }
+                    failures.add(HOSTS[result.source] + " " + result.failure);
+                    SOURCE_READY_AT[result.source] = android.os.SystemClock.elapsedRealtime() + result.cooldown;
+                    Log.w("RoadSigns", failures.get(failures.size() - 1));
+                    if (!remaining.isEmpty()) {
+                        if (attempts.size() == 1) {
+                            long pause = hedgeAt - android.os.SystemClock.elapsedRealtime();
+                            if (pause > 0) Thread.sleep(pause);
+                        }
+                        startMirror(remaining.remove(), body, attempts, completion);
+                        pending++;
+                    }
+                }
+            }
+            long wait = failures.isEmpty() && earliestSource != Long.MAX_VALUE
+                    ? Math.max(RETRY_MS, earliestSource - now) : RETRY_MS;
+            throw new MapFailure(failures.isEmpty() ? "Maps: waiting for a source"
+                    : "Maps: " + android.text.TextUtils.join(" / ", failures), null, wait);
+        } finally {
+            for (Attempt attempt : attempts) attempt.cancel();
+        }
     }
 
-    private long downloadFrom(String endpoint, byte[] body, File csv) throws Exception {
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(endpoint).openConnection();
+    private void startMirror(int source, byte[] body, List<Attempt> attempts,
+            CompletionService<Attempt> completion) throws IOException {
+        Attempt attempt = new Attempt(source, File.createTempFile("roadsigns-mirror-", ".csv", app.getCacheDir()));
+        attempts.add(attempt);
+        attempt.future = completion.submit(() -> {
+            try {
+                attempt.bytes = downloadFrom(attempt, body);
+            } catch (SourceBusy e) {
+                attempt.failure = "HTTP " + e.code;
+                attempt.cooldown = Math.max(RETRY_MS, e.retryAfter);
+            } catch (javax.net.ssl.SSLException e) {
+                attempt.failure = describeTlsFailure(e);
+                attempt.cooldown = SAVE_RETRY_MS;
+            } catch (SocketTimeoutException e) {
+                attempt.failure = "timeout";
+            } catch (UnknownHostException e) {
+                attempt.failure = "DNS lookup failed";
+            } catch (MapFailure e) {
+                attempt.failure = e.getMessage();
+                attempt.cooldown = e.retryMs;
+            } catch (IOException | RuntimeException e) {
+                attempt.failure = "network error (" + e.getClass().getSimpleName() + ")";
+            } finally {
+                if (attempt.cancelled) attempt.file.delete();
+            }
+            return attempt;
+        });
+    }
+
+    private final class Attempt {
+        final int source;
+        final File file;
+        Future<Attempt> future;
+        volatile HttpsURLConnection connection;
+        volatile boolean cancelled;
+        volatile long nextProgress;
+        long bytes, cooldown = RETRY_MS;
+        String failure;
+
+        Attempt(int source, File file) {
+            this.source = source;
+            this.file = file;
+        }
+
+        synchronized void cancel() {
+            cancelled = true;
+            if (future != null) future.cancel(true);
+            HttpsURLConnection socket = connection;
+            if (socket != null && (future == null || future.isCancelled())) {
+                // disconnect() can block with older TLS providers.
+                DISCONNECT.execute(socket::disconnect);
+            }
+            file.delete();
+        }
+
+        synchronized void progress(int read, int total) throws InterruptedIOException {
+            if (cancelled) throw new InterruptedIOException("Other source completed");
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now < nextProgress && read != total) return;
+            nextProgress = now + 500;
+            String display = HOSTS[source] + " · downloaded " + RoadCache.formatBytes(read)
+                    + (total > 0 ? " / " + RoadCache.formatBytes(total) : "");
+            app.getSharedPreferences(OverlayService.PREFS, 0).edit().putString(DOWNLOAD_PROGRESS, display).apply();
+        }
+    }
+
+    private long downloadFrom(Attempt attempt, byte[] body) throws IOException {
+        HttpsURLConnection connection = (HttpsURLConnection) new URL(ENDPOINTS[attempt.source]).openConnection();
+        attempt.connection = connection;
         try {
+            if (attempt.cancelled) throw new InterruptedIOException("Other source completed");
             RoadHttps.configure(app, connection);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(15000);
-            connection.setReadTimeout(35000);
+            connection.setReadTimeout(25000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.1 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.6 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
@@ -280,20 +406,21 @@ final class OnlineRoads {
             if (code != 200) throw new MapFailure("HTTP " + code, null);
             int total = connection.getContentLength();
             if (total > MAX_DOWNLOAD) throw new MapFailure("map response too large", null);
-            progress(0, total);
-            try (BoundedInput wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD, read -> progress(read, total));
+            attempt.progress(0, total);
+            try (BoundedInput wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD, read -> attempt.progress(read, total));
                  InputStream xml = new BoundedInput("gzip".equalsIgnoreCase(connection.getContentEncoding())
                          ? new GZIPInputStream(wire) : wire, MAX_XML);
-                 BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new BoundedCsv(new FileOutputStream(csv)), "UTF-8"))) {
+                 BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new BoundedCsv(new FileOutputStream(attempt.file)), "UTF-8"))) {
                 try {
                     OverpassRoadParser.parse(Xml.newPullParser(), xml, writer);
                 } catch (OverpassRoadParser.AreaLimitException e) {
                     throw new MapFailure(e.getMessage(), e);
-                } catch (IOException | XmlPullParserException | IllegalArgumentException e) {
-                    if (e instanceof SocketTimeoutException) throw (SocketTimeoutException) e;
-                    if (e instanceof javax.net.ssl.SSLException) throw (javax.net.ssl.SSLException) e;
-                    Log.w("RoadSigns", "Map data failure: " + e.getClass().getSimpleName());
-                    throw new MapFailure("map response incomplete or invalid", e);
+                } catch (OverpassRoadParser.ResponseException e) {
+                    throw new MapFailure(e.getMessage(), e);
+                } catch (XmlPullParserException | IllegalArgumentException e) {
+                    throw new MapFailure("invalid map XML", e);
+                } catch (EOFException e) {
+                    throw new MapFailure("truncated map response", e);
                 }
                 return wire.readBytes();
             }
@@ -331,7 +458,7 @@ final class OnlineRoads {
                 if (until > System.currentTimeMillis()) return until - System.currentTimeMillis();
             }
         }
-        return code == 429 ? RATE_LIMIT_MS : code == 503 ? RETRY_MS : 0;
+        return code == 429 ? RATE_LIMIT_MS : 0;
     }
 
     private static final class SourceBusy extends IOException {
@@ -340,15 +467,6 @@ final class OnlineRoads {
         SourceBusy(int code, long retryAfter) {
             this.code = code;
             this.retryAfter = retryAfter;
-        }
-    }
-
-    private static final class Retry {
-        final long at;
-        final int timeoutStep;
-        Retry(long at, int timeoutStep) {
-            this.at = at;
-            this.timeoutStep = timeoutStep;
         }
     }
 
@@ -361,17 +479,8 @@ final class OnlineRoads {
         }
     }
 
-    private void progress(int read, int total) {
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now < nextProgress && read != total) return;
-        nextProgress = now + 500;
-        String display = "Downloaded · " + RoadCache.formatBytes(read)
-                + (total > 0 ? " / " + RoadCache.formatBytes(total) : "");
-        app.getSharedPreferences(OverlayService.PREFS, 0).edit().putString(DOWNLOAD_PROGRESS, display).apply();
-    }
-
     private interface Progress {
-        void received(int bytes);
+        void received(int bytes) throws IOException;
     }
 
     private static final class BoundedInput extends FilterInputStream {
@@ -394,7 +503,7 @@ final class OnlineRoads {
 
         private void received(int bytes) throws IOException {
             left -= bytes;
-            if (left < 0) throw new IOException("Map response too large");
+            if (left < 0) throw new MapFailure("map response too large", null);
             if (progress != null) progress.received(readBytes());
         }
 

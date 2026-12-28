@@ -8,7 +8,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 final class OfflineArea {
-    private static final long POLL_MS = 3000;
+    private static final long POLL_MS = 1000;
     private static final String REQUEST = "cover_requested_km";
     private static final String CENTER = "cover_center";
     static final String ACTIVE = "cover_active";
@@ -41,7 +41,8 @@ final class OfflineArea {
                 fix != null && fix.hasAccuracy(), fix == null ? 0 : fix.getAccuracy());
         double lat = waiting == null ? fix.getLatitude() : Double.NaN;
         double lon = waiting == null ? fix.getLongitude() : Double.NaN;
-        double bearing = waiting == null && ageMs <= 3000 && fix.hasSpeed() && fix.getSpeed() * 3.6 >= DriveDisplay.START_KMH
+        double speed = waiting == null && fix.hasSpeed() ? fix.getSpeed() * 3.6 : Double.NaN;
+        double bearing = ageMs <= 3000 && DriveDisplay.validSpeed(speed) && speed >= DriveDisplay.START_KMH
                 && fix.hasBearing() ? fix.getBearing() : Double.NaN;
         if (requested != 0) {
             // GPS is needed once to choose the center. The saved tile queue
@@ -60,7 +61,10 @@ final class OfflineArea {
         }
         Set<String> candidates = new HashSet<>(active);
         if (connected && waiting == null) {
-            if (active.isEmpty() || !Double.isNaN(bearing)) candidates.addAll(MapTile.nearby(lat, lon, bearing));
+            if (active.isEmpty() && Double.isNaN(bearing) && roads.hasBackgroundSpace()) {
+                candidates.addAll(MapTile.square(lat, lon, 100));
+            }
+            else if (!Double.isNaN(bearing)) candidates.addAll(MapTile.nearby(lat, lon, bearing));
             MapTile here = MapTile.at(lat, lon);
             if (here != null) candidates.add(here.name);
         } else if (connected && !active.isEmpty()) {
@@ -78,19 +82,23 @@ final class OfflineArea {
         double nearest = Double.POSITIVE_INFINITY;
         int done = 0;
         long stored = 0;
-        for (String tile : active) {
+        Set<String> measured = active.isEmpty() && Double.isNaN(bearing) && waiting == null
+                ? MapTile.square(lat, lon, 100) : active;
+        for (String tile : measured) {
             long bytes = roads.storedBytes(tile);
             if (bytes > 0) {
                 done++;
                 stored += bytes;
             }
         }
-        String progress = done + " / " + active.size() + " cells · " + RoadCache.formatBytes(stored);
+        String progress = done + " / " + measured.size() + " cells · " + RoadCache.formatBytes(stored);
         if (!active.isEmpty() && done == active.size()) {
             prefs.edit().putStringSet(READY, new HashSet<>(active)).remove(ACTIVE)
                     .putString(STATUS, "Offline area ready · " + progress).apply();
         } else if (!active.isEmpty()) {
             status("Offline area · " + progress);
+        } else if (!measured.isEmpty()) {
+            status("Nearby offline area · " + progress);
         }
         if (!connected) return;
         for (String name : candidates) {

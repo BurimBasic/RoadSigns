@@ -18,6 +18,10 @@ final class OverpassRoadParser {
         AreaLimitException(String message) { super(message); }
     }
 
+    static final class ResponseException extends IOException {
+        ResponseException(String message) { super(message); }
+    }
+
     private OverpassRoadParser() {}
 
     static int parse(XmlPullParser xml, InputStream input, BufferedWriter writer)
@@ -40,17 +44,17 @@ final class OverpassRoadParser {
         Map<String, Integer> signWayCounts = new HashMap<>();
         List<Piece> pieces = new ArrayList<>();
         RoadsideSigns roadside = new RoadsideSigns();
-        boolean root = false;
+        boolean root = false, complete = false;
         int count = 0;
         for (int type = xml.nextToken(); type != XmlPullParser.END_DOCUMENT; type = xml.nextToken()) {
-            if (type == XmlPullParser.DOCDECL) throw new IOException("Unexpected XML doctype");
+            if (type == XmlPullParser.DOCDECL) throw new ResponseException("Unexpected XML doctype");
             String name = xml.getName();
             if (type == XmlPullParser.START_TAG) {
                 if (xml.getDepth() == 1) {
-                    if (!"osm".equals(name)) throw new IOException("Unexpected map response");
+                    if (!"osm".equals(name)) throw new ResponseException("Unexpected map response");
                     root = true;
                 } else if ("remark".equals(name) && xml.getDepth() == 2) {
-                    throw new IOException("Incomplete map response");
+                    throw new ResponseException("Incomplete map response");
                 } else if ("node".equals(name) && xml.getDepth() == 2) {
                     nodeId = xml.getAttributeValue(null, "id");
                     nodeLat = coordinate(xml.getAttributeValue(null, "lat"));
@@ -83,6 +87,8 @@ final class OverpassRoadParser {
                 } else if (xml.getDepth() == 3 && "tag".equals(name)) {
                     tags.put(xml.getAttributeValue(null, "k"), xml.getAttributeValue(null, "v"));
                 }
+            } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 1 && "osm".equals(name)) {
+                complete = true;
             } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "node".equals(name)) {
                 if (nodeId != null && !tags.isEmpty()) {
                     if (signNodes.size() >= 20000) throw new AreaLimitException("too many mapped signs");
@@ -151,7 +157,8 @@ final class OverpassRoadParser {
                 }
             }
         }
-        if (!root) throw new IOException("Missing map response");
+        if (!root) throw new ResponseException("Missing map response");
+        if (!complete) throw new ResponseException("Incomplete map response");
         List<RoadZones.Edge> context = new ArrayList<>(pieces.size());
         for (Piece piece : pieces) context.add(piece.context);
         int[] zones = RoadZones.resolve(context);

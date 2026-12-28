@@ -5,30 +5,36 @@ final class DriveDisplay {
     static final long STOP_MS = 120_000;
     static final int DEFAULT_FIRST = 5, DEFAULT_SECOND = 15;
     static final int MAX_THRESHOLD = 60;
-    private static final double ZERO_KMH = 0.5; // GPS values that round to a displayed 0.
+    static final double MAX_KMH = 160;
+    private static final double ZERO_KMH = 0.5;
     private boolean active;
     private long stoppedSince = -1;
 
-    boolean update(double speedKmh, long fixTimeMs) {
-        if (!validSpeed(speedKmh)) {
-            stoppedSince = -1;
-            return false;
-        }
-        if (speedKmh >= START_KMH) active = true;
-        if (speedKmh >= ZERO_KMH) {
-            stoppedSince = -1;
-        } else if (active) {
-            if (stoppedSince < 0) stoppedSince = fixTimeMs;
-            if (fixTimeMs - stoppedSince >= STOP_MS) {
+    boolean update(double speedKmh, long now, boolean stablePosition) {
+        if (validSpeed(speedKmh)) {
+            if (speedKmh >= START_KMH) {
+                active = true;
                 stoppedSince = -1;
-                active = false;
+            } else if (active && (speedKmh < ZERO_KMH || stablePosition)) {
+                if (stoppedSince < 0) stoppedSince = now;
+            } else {
+                stoppedSince = -1;
             }
+        }
+        // A missing speed or outlier does not count as movement after a confirmed stop.
+        if (stoppedSince >= 0 && now - stoppedSince >= STOP_MS) {
+            active = false;
+            stoppedSince = -1;
         }
         return active;
     }
 
     static boolean validSpeed(double speedKmh) {
-        return speedKmh >= 0 && !Double.isInfinite(speedKmh);
+        return speedKmh >= 0 && speedKmh <= MAX_KMH;
+    }
+
+    static int shownSpeed(double speedKmh) {
+        return validSpeed(speedKmh) ? (int) Math.round(speedKmh) : -1;
     }
 
     static int first(int value) {
@@ -46,8 +52,9 @@ final class DriveDisplay {
         return excess > first ? 1 : 0;
     }
 
-    static float slotCenterFromRight(int width, int size, int gap, int slot) {
-        return width - size / 2f - slot * (size + gap);
+    static float slotCenter(int width, int size, int gap, int slot, boolean fromLeft) {
+        float offset = size / 2f + slot * (size + gap);
+        return fromLeft ? offset : width - offset;
     }
 
     static long blinkHalfPeriod(int level) {

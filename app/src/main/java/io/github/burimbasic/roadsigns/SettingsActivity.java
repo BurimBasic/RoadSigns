@@ -128,7 +128,7 @@ public final class SettingsActivity extends Activity {
         slider("Horizontal position", "x", 0, 100, 100, 1, "%");
         slider("Vertical position", "y", 0, 100, 0, 1, "%");
         card("Speed display and warnings");
-        checkBox("Show current speed on the right", OverlayService.SHOW_SPEED, false);
+        checkBox("Show current speed", OverlayService.SHOW_SPEED, false);
         checkBox("Show weather above current speed", LiveConditions.SHOW_WEATHER, true);
         checkBox("Show traffic above current speed", LiveConditions.SHOW_TRAFFIC, true);
         button("Traffic data source", false, v -> chooseTrafficSource());

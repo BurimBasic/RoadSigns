@@ -78,8 +78,8 @@ public final class CameraApproachTest {
         expect(russianRoad("maxspeed:type", "RU:urban", "living_street")[0].speed == 20, "living street");
         expect(russianRoad("maxspeed", "signals", "motorway")[0].speed == 0, "do not guess variable limit");
         expect(russianRoad("maxspeed", "40", "motorway")[0].speed == 40, "explicit limit wins");
-        expect(DriveDisplay.slotCenterFromRight(350, 80, 10, 0) == 310
-                && DriveDisplay.slotCenterFromRight(350, 80, 10, 1) == 220, "positions counted right to left");
+        expect(DriveDisplay.slotCenter(350, 80, 10, 0, false) == 310
+                && DriveDisplay.slotCenter(350, 80, 10, 1, false) == 220, "positions counted right to left");
         System.out.println("Camera matching, distance, chime, speed defaults and layout checks passed");
     }
 }

@@ -24,7 +24,8 @@ final class RoadCache {
     private static final String SIGNS_V3 = "auto-road-v3-";
     private static final String SIGNS_V4 = "auto-road-v4-";
     private static final String CAMERAS_V5 = "auto-road-v5-";
-    private static final String CURRENT = "auto-road-v6-";
+    private static final String PREVIOUS_CURRENT = "auto-road-v6-";
+    private static final String CURRENT = "auto-road-v7-";
     private final Context app;
     private final SharedPreferences prefs;
 
@@ -55,6 +56,8 @@ final class RoadCache {
     String bestName(String legacy) {
         String current = currentName(legacy);
         if (app.getDatabasePath(current).isFile()) return current;
+        String v6 = PREVIOUS_CURRENT + legacy.substring(LEGACY.length());
+        if (app.getDatabasePath(v6).isFile()) return v6;
         String v5 = CAMERAS_V5 + legacy.substring(LEGACY.length());
         if (app.getDatabasePath(v5).isFile()) return v5;
         String v4 = SIGNS_V4 + legacy.substring(LEGACY.length());
@@ -66,7 +69,7 @@ final class RoadCache {
     }
 
     private static boolean isTile(String name) {
-        return (name.startsWith(LEGACY) || name.startsWith(PREVIOUS) || name.startsWith(SIGNS_V3) || name.startsWith(SIGNS_V4) || name.startsWith(CAMERAS_V5) || name.startsWith(CURRENT)) && name.endsWith(".db");
+        return (name.startsWith(LEGACY) || name.startsWith(PREVIOUS) || name.startsWith(SIGNS_V3) || name.startsWith(SIGNS_V4) || name.startsWith(CAMERAS_V5) || name.startsWith(PREVIOUS_CURRENT) || name.startsWith(CURRENT)) && name.endsWith(".db");
     }
 
     private File directory() {
@@ -87,6 +90,12 @@ final class RoadCache {
     private long free() {
         File dir = directory();
         return (dir.isDirectory() ? dir : app.getFilesDir()).getUsableSpace();
+    }
+
+    boolean hasPrefetchSpace() {
+        long used = 0;
+        for (File tile : tiles()) used += size(tile);
+        return used + 16 * MIB <= limitMiB(prefs) * MIB && free() >= RESERVE + STAGING_SPACE;
     }
 
     private Set<String> protectedTiles() {
@@ -148,7 +157,8 @@ final class RoadCache {
             for (File file : temporary) app.deleteDatabase(file.getName());
         }
         File[] csv = app.getCacheDir().listFiles((dir, name) ->
-                name.startsWith("roadsigns-area-") && name.endsWith(".csv"));
+                (name.startsWith("roadsigns-area-") || name.startsWith("roadsigns-mirror-"))
+                        && name.endsWith(".csv"));
         if (csv != null) {
             for (File file : csv) file.delete();
         }

@@ -69,10 +69,16 @@ public final class RoadMatcher {
         final String reason;
         final RoadRules rules;
         final CameraApproach camera;
+        final boolean nearRightCurb;
 
         Match(RoadRules rules, String reason) { this(rules, reason, null); }
 
         Match(RoadRules rules, String reason, CameraApproach camera) {
+            this(rules, reason, camera, false);
+        }
+
+        Match(RoadRules rules, String reason, CameraApproach camera, boolean nearRightCurb) {
+            this.nearRightCurb = nearRightCurb;
             this.camera = camera;
             this.limit = rules.speed;
             this.rules = rules;
@@ -83,6 +89,7 @@ public final class RoadMatcher {
     static String fixProblem(SignMatcher.Fix fix, int maxAccuracy) {
         if (fix.ageMs < 0 || fix.ageMs > 3000) return "GPS position is stale";
         if (!(Math.abs(fix.lat) < 89.9 && Math.abs(fix.lon) <= 180)) return "GPS position outside map coverage";
+        if (!DriveDisplay.validSpeed(fix.speed * 3.6)) return "GPS speed invalid";
         if (!(fix.speed * 3.6 >= DriveDisplay.START_KMH)) return "Waiting for movement (5 km/h minimum)";
         if (!(fix.heading >= 0 && fix.heading < 360)) return "GPS direction unavailable";
         if (!(fix.accuracy > 0) || Double.isInfinite(fix.accuracy)) return "GPS accuracy unavailable";
@@ -151,19 +158,27 @@ public final class RoadMatcher {
             return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits", camera);
         }
         if (!common.hasSigns()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map", camera);
-        return new Match(common, null, camera);
+        boolean curb = accuracy <= 4;
+        for (Candidate candidate : candidates) {
+            if (candidate.onRoad() && candidate.offset <= nearestApproach + 3) {
+                double lateral = candidate.right;
+                if (lateral < Math.max(2.5, accuracy) || lateral > 9) curb = false;
+            }
+        }
+        return new Match(common, null, camera, curb);
     }
 
     static final class Candidate {
         final Segment segment;
         final boolean forward, projected;
-        final double offset, progress, length;
+        final double offset, progress, length, right;
 
-        Candidate(Segment segment, boolean forward, double projection, double clamped, double offset, double length) {
+        Candidate(Segment segment, boolean forward, double projection, double clamped, double offset, double length, double right) {
             this.segment = segment;
             this.forward = forward;
             this.projected = projection >= 0 && projection <= 1;
             this.offset = offset;
+            this.right = right;
             this.length = length;
             this.progress = (forward ? clamped : 1 - clamped) * length;
         }
@@ -193,7 +208,8 @@ public final class RoadMatcher {
             if (Math.abs(alignment) < threshold) continue;
             boolean forward = alignment >= 0;
             if ((forward ? segment.forward : segment.backward).speed >= 0) {
-                found.add(new Candidate(segment, forward, projection, clamped, distance, length));
+                double right = (dx * ay - dy * ax) / length * (forward ? 1 : -1);
+                found.add(new Candidate(segment, forward, projection, clamped, distance, length, right));
             }
         }
         return found;

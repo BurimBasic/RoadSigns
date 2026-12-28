@@ -46,11 +46,12 @@ final class SignArtwork {
 
     String visualId(String sign) {
         String legend = numericLegend(sign);
-        if (sign.startsWith("city_")) return sign;
+        if (sign.startsWith("city_") || RoadRules.PAID_PARKING.equals(sign)) return sign;
         return legend == null ? code(sign) : template(sign) + "#" + legend;
     }
 
     boolean canDisplay(String sign) {
+        if (RoadRules.PAID_PARKING.equals(sign)) return images.containsKey("6.4") && images.containsKey("8.8");
         String template = template(sign);
         if (!template.isEmpty()) return images.containsKey(template);
         return numericLegend(sign) != null || images.containsKey(code(sign));

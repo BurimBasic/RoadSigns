@@ -6,8 +6,8 @@ android {
         applicationId 'io.github.burimbasic.roadsigns.standalone'
         minSdk 19
         targetSdk 28
-        versionCode 22
-        versionName '0.6.5-dev'
+        versionCode 23
+        versionName '0.6.6-dev'
     }
     splits {
         abi {

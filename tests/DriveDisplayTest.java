@@ -7,20 +7,29 @@ public final class DriveDisplayTest {
 
     public static void main(String[] args) {
         DriveDisplay state = new DriveDisplay();
-        expect(!state.update(4.99, 0), "starts only at five");
-        expect(state.update(5, 1_000), "starts at five");
-        expect(state.update(2, 2_000), "stays visible while crawling");
-        expect(state.update(0, 3_000), "starts stationary grace");
-        expect(state.update(0, 122_999), "visible right before two minutes");
-        expect(!state.update(0, 123_000), "hidden at two minutes");
-        expect(!state.update(3, 124_000), "stays hidden below five");
-        expect(state.update(5, 125_000), "returns at five");
-        expect(state.update(.3, 126_000), "GPS noise displayed as zero");
-        expect(state.update(1, 200_000), "movement clears the stationary timer");
-        expect(state.update(0, 201_000), "a new stop starts a new timer");
-        expect(!state.update(Double.NaN, 350_000), "missing speed cannot imply stationary");
-        expect(state.update(0, 351_000), "does not count the GPS gap towards the stationary timer");
-        expect(!state.update(0, 471_000), "new two-minute stop expires");
+        expect(!state.update(4.99, 0, false), "starts only at five");
+        expect(state.update(5, 1_000, false), "starts at five");
+        expect(state.update(2, 2_000, false), "stays visible while crawling");
+        expect(state.update(0, 3_000, false), "starts stationary grace");
+        expect(state.update(0, 122_999, false), "visible right before two minutes");
+        expect(!state.update(0, 123_000, false), "hidden at two minutes");
+        expect(!state.update(3, 124_000, false), "stays hidden below five");
+        expect(state.update(5, 125_000, false), "returns at five");
+        expect(state.update(.3, 126_000, false), "GPS noise displayed as zero");
+        expect(state.update(1, 200_000, false), "movement clears the stationary timer");
+        expect(state.update(0, 201_000, false), "a new stop starts a new timer");
+        expect(state.update(Double.NaN, 320_999, false), "a missing fix doesn't reset the parking timer");
+        expect(!state.update(161, 321_000, false), "an invalid speed doesn't restart a parked overlay");
+        expect(!state.update(4, 321_100, false), "still parked below five");
+        expect(state.update(5, 322_000, false), "moving restarts the overlay");
+        expect(state.update(1.7, 323_000, true), "GPS jitter at a fixed position starts parking grace");
+        expect(!state.update(1.9, 443_000, true), "jitter does not keep signs visible past two minutes");
+        expect(DriveDisplay.shownSpeed(160) == 160, "160 km/h is still valid");
+        expect(DriveDisplay.shownSpeed(160.1) == -1, "an outlier hides the speed slot");
+        expect(DriveDisplay.shownSpeed(Double.NaN) == -1, "missing speed cannot appear as zero");
+        expect(DriveDisplay.overspeed(161, 60, 5, 15) == 0, "an outlier never triggers blinking");
+        expect(DriveDisplay.slotCenter(350, 80, 10, 0, true) == 40
+                && DriveDisplay.slotCenter(350, 80, 10, 1, true) == 130, "left-side order");
 
         expect(DriveDisplay.overspeed(65, 60, 5, 15) == 0, "first threshold inclusive");
         expect(DriveDisplay.overspeed(65.01, 60, 5, 15) == 1, "over first threshold");

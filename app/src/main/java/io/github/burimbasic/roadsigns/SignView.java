@@ -25,7 +25,7 @@ final class SignView extends View {
     private static int badgeBand(int size) { return Math.max(15, size * 43 / 100); }
 
     static float slotCenter(int width, int size, int fromRight) {
-        return DriveDisplay.slotCenterFromRight(width, size, gap(size), fromRight);
+        return DriveDisplay.slotCenter(width, size, gap(size), fromRight, false);
     }
 
     private static int gap(int size) {
@@ -43,6 +43,11 @@ final class SignView extends View {
     private int warning;
     private boolean badgeSpace;
     private String camera;
+    private boolean cameraWanted;
+    private boolean fromLeft;
+    private float cameraStart;
+    private long cameraChanged;
+    private static final long CAMERA_SLIDE_MS = 320;
     private float numberY;
     private final BadgePainter badges = new BadgePainter();
     private LiveBadge.Weather weather;
@@ -56,13 +61,21 @@ final class SignView extends View {
     }
 
     void showSigns(java.util.List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera,
-            LiveBadge.Weather weather, int traffic) {
+            LiveBadge.Weather weather, int traffic, boolean fromLeft) {
         this.signs = signs;
         this.size = size;
         this.preview = preview;
         this.speed = speed;
         this.badgeSpace = badgeSpace;
-        this.camera = camera;
+        this.fromLeft = fromLeft;
+        boolean wanted = camera != null;
+        if (wanted != cameraWanted) {
+            long now = SystemClock.uptimeMillis();
+            cameraStart = cameraPosition(now);
+            cameraChanged = now;
+            cameraWanted = wanted;
+        }
+        if (wanted) this.camera = camera;
         this.weather = weather;
         this.traffic = traffic;
         if (warning != this.warning) warningSince = SystemClock.uptimeMillis();
@@ -78,23 +91,23 @@ final class SignView extends View {
         numberY = top + size / 2f;
         int slot = 0;
         if (speed >= 0) {
-            float center = slotCenter(getWidth(), size, slot++);
+            float center = DriveDisplay.slotCenter(getWidth(), size, gap(size), slot++, fromLeft);
             drawNumber(canvas, Integer.toString(speed), center, radius, Color.BLACK,
                     warning == 2 ? 0xffc51a20 : Color.BLACK);
             if (top > 0) badges.conditions(canvas, center, size, top, weather, traffic);
         }
-        float limitCenter = slotCenter(getWidth(), size, slot);
+        float limitCenter = DriveDisplay.slotCenter(getWidth(), size, gap(size), slot, fromLeft);
         long half = DriveDisplay.blinkHalfPeriod(warning);
         long phase = half == 0 ? 0 : SystemClock.uptimeMillis() - warningSince;
         boolean limitVisible = half == 0 || (phase / half % 2 == 0);
         boolean blinkingSign = false;
         for (String sign : signs) {
-            float center = slotCenter(getWidth(), size, slot++);
+            float center = DriveDisplay.slotCenter(getWidth(), size, gap(size), slot++, fromLeft);
             boolean limit = sign.startsWith("speed=");
             if (!sign.isEmpty() && (!limit || limitVisible)) drawSign(canvas, sign, center, radius);
             blinkingSign |= limit;
         }
-        if (camera != null && top > 0) badges.camera(canvas, limitCenter, size, top, camera);
+        if (camera != null && top > 0) drawCamera(canvas, limitCenter, top);
         if (blinkingSign && half != 0) postInvalidateDelayed(half - phase % half);
         if (preview) {
             paint.setColor(0xfff5dd9f);
@@ -107,8 +120,34 @@ final class SignView extends View {
         }
     }
 
+    private float cameraPosition(long now) {
+        float elapsed = Math.min(1f, (now - cameraChanged) / (float) CAMERA_SLIDE_MS);
+        float eased = elapsed * elapsed * (3 - 2 * elapsed);
+        return cameraStart + ((cameraWanted ? 1f : 0f) - cameraStart) * eased;
+    }
+
+    private void drawCamera(Canvas canvas, float center, int top) {
+        long now = SystemClock.uptimeMillis();
+        float position = cameraPosition(now);
+        int saved = canvas.save();
+        canvas.clipRect(center - size / 2f, 0, center + size / 2f, top);
+        canvas.translate(0, (1 - position) * top);
+        badges.camera(canvas, center, size, top, camera);
+        canvas.restoreToCount(saved);
+        if (now - cameraChanged < CAMERA_SLIDE_MS) postInvalidateOnAnimation();
+        else if (!cameraWanted) camera = null;
+    }
+
     private void drawSign(Canvas canvas, String sign, float x, float r) {
         float y = numberY;
+        if (RoadRules.PAID_PARKING.equals(sign)) {
+            numberY = y - r * .24f;
+            drawArtwork(canvas, "6.4", x, r * .70f);
+            numberY = y + r * .69f;
+            drawArtwork(canvas, "8.8", x, r * .65f);
+            numberY = y;
+            return;
+        }
         if (sign.startsWith("city_begin:") || sign.startsWith("city_end:")) {
             drawCity(canvas, sign, x, y, r);
             return;
