@@ -18,11 +18,11 @@ final class SignView extends View {
         return size * count + gap(size) * (count - 1);
     }
 
-    static int stripHeight(int size, boolean cameraSpace) {
-        return size + (cameraSpace ? cameraBand(size) : 0);
+    static int stripHeight(int size, boolean badgeSpace) {
+        return size + (badgeSpace ? badgeBand(size) : 0);
     }
 
-    private static int cameraBand(int size) { return Math.max(15, size * 43 / 100); }
+    private static int badgeBand(int size) { return Math.max(15, size * 43 / 100); }
 
     static float slotCenter(int width, int size, int fromRight) {
         return DriveDisplay.slotCenterFromRight(width, size, gap(size), fromRight);
@@ -41,10 +41,12 @@ final class SignView extends View {
     private boolean preview;
     private int speed = -1;
     private int warning;
-    private boolean cameraSpace;
+    private boolean badgeSpace;
     private String camera;
     private float numberY;
-    private final Path cameraIcon = new Path();
+    private final BadgePainter badges = new BadgePainter();
+    private LiveBadge.Weather weather;
+    private int traffic;
     private long warningSince;
 
     SignView(Context context) {
@@ -53,13 +55,16 @@ final class SignView extends View {
         paint.setFilterBitmap(true);
     }
 
-    void showSigns(java.util.List<String> signs, int size, boolean preview, int speed, int warning, boolean cameraSpace, String camera) {
+    void showSigns(java.util.List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera,
+            LiveBadge.Weather weather, int traffic) {
         this.signs = signs;
         this.size = size;
         this.preview = preview;
         this.speed = speed;
-        this.cameraSpace = cameraSpace;
+        this.badgeSpace = badgeSpace;
         this.camera = camera;
+        this.weather = weather;
+        this.traffic = traffic;
         if (warning != this.warning) warningSince = SystemClock.uptimeMillis();
         this.warning = warning;
         invalidate();
@@ -69,12 +74,14 @@ final class SignView extends View {
         super.onDraw(canvas);
         float radius = size / 2f - 1;
         if (radius <= 0) return;
-        int top = cameraSpace ? cameraBand(size) : 0;
+        int top = badgeSpace ? badgeBand(size) : 0;
         numberY = top + size / 2f;
         int slot = 0;
         if (speed >= 0) {
-            drawNumber(canvas, Integer.toString(speed), slotCenter(getWidth(), size, slot++), radius,
-                    Color.BLACK, warning == 2 ? 0xffc51a20 : Color.BLACK);
+            float center = slotCenter(getWidth(), size, slot++);
+            drawNumber(canvas, Integer.toString(speed), center, radius, Color.BLACK,
+                    warning == 2 ? 0xffc51a20 : Color.BLACK);
+            if (top > 0) badges.conditions(canvas, center, size, top, weather, traffic);
         }
         float limitCenter = slotCenter(getWidth(), size, slot);
         long half = DriveDisplay.blinkHalfPeriod(warning);
@@ -87,7 +94,7 @@ final class SignView extends View {
             if (!sign.isEmpty() && (!limit || limitVisible)) drawSign(canvas, sign, center, radius);
             blinkingSign |= limit;
         }
-        if (camera != null) drawCamera(canvas, limitCenter, top);
+        if (camera != null && top > 0) badges.camera(canvas, limitCenter, size, top, camera);
         if (blinkingSign && half != 0) postInvalidateDelayed(half - phase % half);
         if (preview) {
             paint.setColor(0xfff5dd9f);
@@ -98,43 +105,6 @@ final class SignView extends View {
                     mid + labelWidth / 2, top + size, paint);
             drawText(canvas, "TEST", mid, top + size - labelHeight / 2, labelHeight * .82f);
         }
-    }
-
-    private void drawCamera(Canvas canvas, float center, int top) {
-        float height = top * .85f;
-        float width = size * .96f;
-        float left = center - width / 2f;
-        float middle = height / 2f;
-        paint.setColor(0xff102530);
-        bounds.set(left, 0, left + width, height);
-        canvas.drawRoundRect(bounds, height * .21f, height * .21f, paint);
-        float icon = height * .55f;
-        float x = left + height * .18f;
-        float y = middle - icon * .39f;
-        paint.setColor(Color.WHITE);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(Math.max(1, icon * .10f));
-        cameraIcon.reset();
-        cameraIcon.moveTo(x, y + icon * .20f);
-        cameraIcon.lineTo(x + icon * .26f, y + icon * .20f);
-        cameraIcon.lineTo(x + icon * .38f, y);
-        cameraIcon.lineTo(x + icon * .68f, y);
-        cameraIcon.lineTo(x + icon * .80f, y + icon * .20f);
-        cameraIcon.lineTo(x + icon, y + icon * .20f);
-        cameraIcon.lineTo(x + icon, y + icon * .80f);
-        cameraIcon.lineTo(x, y + icon * .80f);
-        cameraIcon.close();
-        canvas.drawPath(cameraIcon, paint);
-        canvas.drawCircle(x + icon * .51f, y + icon * .49f, icon * .16f, paint);
-        paint.setStyle(Paint.Style.FILL);
-        float start = x + icon + height * .12f;
-        float available = left + width - start - height * .14f;
-        float text = height * .51f;
-        paint.setTypeface(type);
-        paint.setTextSize(text);
-        float measured = paint.measureText(camera);
-        if (measured > available) text *= available / measured;
-        if (text > 0) drawText(canvas, camera, start + available / 2, middle, text, Color.WHITE);
     }
 
     private void drawSign(Canvas canvas, String sign, float x, float r) {

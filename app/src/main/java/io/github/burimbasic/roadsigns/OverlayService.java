@@ -37,6 +37,7 @@ public final class OverlayService extends Service implements LocationListener {
     private RoadStore roads;
     private OnlineRoads online;
     private OfflineArea offlineArea;
+    private LiveConditions conditions;
     private WindowManager.LayoutParams layout;
     private Location lastFix;
     private long previewUntil;
@@ -77,7 +78,8 @@ public final class OverlayService extends Service implements LocationListener {
         roads = new RoadStore(this);
         online = new OnlineRoads(this);
         online.maintainCache();
-        offlineArea = new OfflineArea(getSharedPreferences(PREFS, 0), online);
+        offlineArea = new OfflineArea(prefs, online);
+        conditions = new LiveConditions(this, prefs, handler);
         windows = (WindowManager)getSystemService(WINDOW_SERVICE);
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);
     }
@@ -181,6 +183,8 @@ public final class OverlayService extends Service implements LocationListener {
             noSign(reason, false, false, kmh, demo);
             return;
         }
+        if (fresh && l.hasAccuracy() && l.getAccuracy() > 0 && l.getAccuracy() <= 100
+                && prefs.getBoolean(SHOW_SPEED, false)) conditions.update(l.getLatitude(), l.getLongitude());
         if (!driving) {
             roadTrace.reset();
             present(heldSigns, demo, kmh, 0, null);
@@ -237,6 +241,7 @@ public final class OverlayService extends Service implements LocationListener {
         }
         try {
             String cameraLabel = cameraLabel(camera, demo);
+            if (rules.speed <= 0) cameraLabel = null;
             List<String> signs = displaySigns(rules);
             if (signs.isEmpty() && cameraLabel == null) {
                 noSign(matchReason == null ? "No matching sign illustrations for this road" : matchReason,
@@ -325,12 +330,12 @@ public final class OverlayService extends Service implements LocationListener {
     }
 
     private void show(List<String> signs, boolean demo, int currentSpeed, int warning, String camera) {
-        if (camera != null && (signs.isEmpty() || !signs.get(0).startsWith("speed="))) {
-            signs = new java.util.ArrayList<>(signs);
-            signs.add(0, "");
-        }
-        boolean cameraSpace = prefs.getBoolean(CAMERA_SHOW, true);
         int speed = prefs.getBoolean(SHOW_SPEED, false) ? currentSpeed : -1;
+        boolean weatherEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_WEATHER, true);
+        boolean trafficEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_TRAFFIC, true);
+        LiveBadge.Weather weather = weatherEnabled ? (demo ? new LiveBadge.Weather(-3, 73, true) : conditions.weather()) : null;
+        int traffic = trafficEnabled ? (demo ? 6 : conditions.level()) : LiveBadge.NO_TRAFFIC;
+        boolean badgeSpace = prefs.getBoolean(CAMERA_SHOW, true) || weatherEnabled || trafficEnabled;
         int count = signs.size() + (speed >= 0 ? 1 : 0);
         if (count == 0) {
             hide();
@@ -340,11 +345,11 @@ public final class OverlayService extends Service implements LocationListener {
         android.graphics.Point screen = new android.graphics.Point();
         windows.getDefaultDisplay().getSize(screen);
         while (size > 1 && (SignView.stripWidth(size, count) > screen.x
-                || SignView.stripHeight(size, cameraSpace) > screen.y)) {
+                || SignView.stripHeight(size, badgeSpace) > screen.y)) {
             size--;
         }
         int width = SignView.stripWidth(size, count);
-        int height = SignView.stripHeight(size, cameraSpace);
+        int height = SignView.stripHeight(size, badgeSpace);
         int x = Math.max(0, screen.x - width) * Math.max(0, Math.min(100, prefs.getInt("x", 100))) / 100;
         int y = Math.max(0, screen.y - height) * Math.max(0, Math.min(100, prefs.getInt("y", 0))) / 100;
         if (view == null) {
@@ -357,7 +362,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.gravity = Gravity.TOP | Gravity.LEFT;
             layout.x = x;
             layout.y = y;
-            next.showSigns(signs, size, demo, speed, warning, cameraSpace, camera);
+            next.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic);
             windows.addView(next, layout);
             view = next;
             return;
@@ -369,7 +374,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.y = y;
             windows.updateViewLayout(view, layout);
         }
-        view.showSigns(signs, size, demo, speed, warning, cameraSpace, camera);
+        view.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic);
     }
     private void hide() {
         if(view!=null) {
@@ -383,6 +388,7 @@ public final class OverlayService extends Service implements LocationListener {
     @Override public void onStatusChanged(String provider,int status,Bundle extras) { if(status!=LocationProvider.AVAILABLE) { lastFix=null; render(); } }
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onDestroy() {
+        if (conditions != null) conditions.close();
         handler.removeCallbacksAndMessages(null); hide();
         if(gps!=null) gps.removeUpdates(this);
         if(store!=null) store.close();

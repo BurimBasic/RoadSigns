@@ -6,13 +6,8 @@ import android.net.NetworkInfo;
 import android.util.Xml;
 import android.util.Log;
 import org.xmlpull.v1.XmlPullParserException;
-import org.conscrypt.Conscrypt;
 
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSocket;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManager;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateExpiredException;
 import java.security.cert.CertificateNotYetValidException;
@@ -268,21 +263,7 @@ final class OnlineRoads {
     private long downloadFrom(String endpoint, byte[] body, File csv) throws Exception {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(endpoint).openConnection();
         try {
-            if (android.os.Build.VERSION.SDK_INT < 21) {
-                SSLContext tls;
-                boolean bundled = Conscrypt.isAvailable();
-                if (bundled) {
-                    tls = SSLContext.getInstance("TLS", Conscrypt.newProvider());
-                } else {
-                    tls = SSLContext.getInstance("TLSv1.2");
-                    Log.w("RoadSigns", "Bundled map TLS provider unavailable; using platform TLS");
-                }
-                try (InputStream x1 = app.getResources().openRawResource(R.raw.isrg_root_x1);
-                     InputStream x2 = app.getResources().openRawResource(R.raw.isrg_root_x2)) {
-                    tls.init(null, new TrustManager[]{MapTrust.create(x1, x2)}, null);
-                }
-                connection.setSSLSocketFactory(bundled ? tls.getSocketFactory() : new KitKatTls(tls.getSocketFactory()));
-            }
+            RoadHttps.configure(app, connection);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(35000);
@@ -433,20 +414,4 @@ final class OnlineRoads {
         }
     }
 
-    private static final class KitKatTls extends SSLSocketFactory {
-        private final SSLSocketFactory delegate;
-        KitKatTls(SSLSocketFactory delegate) { this.delegate = delegate; }
-        private Socket tls(Socket socket) {
-            ((SSLSocket) socket).setEnabledProtocols(new String[]{"TLSv1.2"});
-            return socket;
-        }
-        @Override public String[] getDefaultCipherSuites() { return delegate.getDefaultCipherSuites(); }
-        @Override public String[] getSupportedCipherSuites() { return delegate.getSupportedCipherSuites(); }
-        @Override public Socket createSocket() throws IOException { return tls(delegate.createSocket()); }
-        @Override public Socket createSocket(Socket s, String h, int p, boolean close) throws IOException { return tls(delegate.createSocket(s, h, p, close)); }
-        @Override public Socket createSocket(String h, int p) throws IOException { return tls(delegate.createSocket(h, p)); }
-        @Override public Socket createSocket(String h, int p, InetAddress a, int q) throws IOException { return tls(delegate.createSocket(h, p, a, q)); }
-        @Override public Socket createSocket(InetAddress h, int p) throws IOException { return tls(delegate.createSocket(h, p)); }
-        @Override public Socket createSocket(InetAddress h, int p, InetAddress a, int q) throws IOException { return tls(delegate.createSocket(h, p, a, q)); }
-    }
 }

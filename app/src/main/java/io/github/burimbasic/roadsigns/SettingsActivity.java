@@ -129,6 +129,12 @@ public final class SettingsActivity extends Activity {
         slider("Vertical position", "y", 0, 100, 0, 1, "%");
         card("Speed display and warnings");
         checkBox("Show current speed on the right", OverlayService.SHOW_SPEED, false);
+        checkBox("Show weather above current speed", LiveConditions.SHOW_WEATHER, true);
+        checkBox("Show traffic above current speed", LiveConditions.SHOW_TRAFFIC, true);
+        button("Traffic data source", false, v -> chooseTrafficSource());
+        TextView weatherCredit = body("Weather data · https://open-meteo.com/");
+        weatherCredit.setAutoLinkMask(android.text.util.Linkify.WEB_URLS);
+        android.text.util.Linkify.addLinks(weatherCredit, android.text.util.Linkify.WEB_URLS);
         button(speedWarningLabel(), false, v -> chooseSpeedWarnings((Button)v));
         card("Camera warnings");
         checkBox("Show camera and distance above the limit", OverlayService.CAMERA_SHOW, true);
@@ -395,6 +401,29 @@ public final class SettingsActivity extends Activity {
                 value.setText(label + "  ·  " + next + unit);
                 if (user) prefs.edit().putInt(key, next).apply();
             }
+        });
+    }
+
+    private void chooseTrafficSource() {
+        EditText address = new EditText(this);
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setSingleLine(true);
+        address.setHint("https://");
+        address.setText(prefs.getString(LiveConditions.TRAFFIC_URL, ""));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Traffic data source")
+                .setMessage("HTTPS feed for city congestion on a 0–10 scale. Leave blank to use weather only.")
+                .setView(address)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String url = address.getText().toString().trim();
+            if (!LiveConditions.validTrafficUrl(url)) {
+                address.setError("Use a valid HTTPS URL");
+                return;
+            }
+            prefs.edit().putString(LiveConditions.TRAFFIC_URL, url).apply();
+            dialog.dismiss();
         });
     }
 
