@@ -16,7 +16,7 @@ import java.util.concurrent.*;
 import java.util.zip.GZIPInputStream;
 
 final class OnlineRoads {
-    private static final int MAX_DOWNLOAD = 4 * 1024 * 1024;
+    private static final int MAX_GZIP_DOWNLOAD = 8 * 1024 * 1024;
     private static final int MAX_XML = 32 * 1024 * 1024;
     static final String DOWNLOAD_PROGRESS = "road_download_progress";
     static final String LAST_DOWNLOAD = "road_last_download_bytes";
@@ -156,7 +156,7 @@ final class OnlineRoads {
             }
             csv = File.createTempFile("roadsigns-area-", ".csv", app.getCacheDir());
             long downloaded = download(tile, csv);
-            state("Saving road area…");
+            transferFinished("Saving road area…");
             String blocked;
             try (InputStream input = new FileInputStream(csv)) {
                 blocked = saveCell(tile.name, input);
@@ -170,15 +170,20 @@ final class OnlineRoads {
             retry = 0;
         } catch (MapFailure e) {
             retry = e.retryMs;
-            state(e.getMessage() + "; will retry");
+            transferFinished(e.getMessage() + "; will retry");
         } catch (Exception e) {
             Log.w("RoadSigns", "Offline map failure: " + e.getClass().getSimpleName());
-            state("Map preparation failed (" + e.getClass().getSimpleName() + "); will retry");
+            transferFinished("Map preparation failed (" + e.getClass().getSimpleName() + "); will retry");
         } finally {
             if (csv != null) csv.delete();
             app.getSharedPreferences(OverlayService.PREFS, 0).edit().remove(DOWNLOAD_PROGRESS).apply();
             finish(tile, retry);
         }
+    }
+
+    private void transferFinished(String status) {
+        app.getSharedPreferences(OverlayService.PREFS, 0).edit()
+                .putString("auto_status", status).remove(DOWNLOAD_PROGRESS).apply();
     }
 
     private String saveCell(String name, InputStream input) throws IOException {
@@ -381,7 +386,7 @@ final class OnlineRoads {
             long now = android.os.SystemClock.elapsedRealtime();
             if (now < nextProgress && read != total) return;
             nextProgress = now + 500;
-            String display = HOSTS[source] + " · downloaded " + RoadCache.formatBytes(read)
+            String display = HOSTS[source] + " · receiving " + RoadCache.formatBytes(read)
                     + (total > 0 ? " / " + RoadCache.formatBytes(total) : "");
             app.getSharedPreferences(OverlayService.PREFS, 0).edit().putString(DOWNLOAD_PROGRESS, display).apply();
         }
@@ -397,7 +402,7 @@ final class OnlineRoads {
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(25000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.6 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.7 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
@@ -410,15 +415,24 @@ final class OnlineRoads {
                 throw new SourceBusy(code, retryAfter(connection, code));
             }
             if (code != 200) throw new MapFailure("HTTP " + code, null);
+            String encoding = connection.getContentEncoding();
+            boolean gzip = "gzip".equalsIgnoreCase(encoding);
+            if (!gzip && encoding != null && !encoding.isEmpty() && !"identity".equalsIgnoreCase(encoding)) {
+                throw new MapFailure("unsupported map compression", null);
+            }
+            // Some mirrors ignore Accept-Encoding. Uncompressed XML already has its own cap.
+            int wireLimit = gzip ? MAX_GZIP_DOWNLOAD : MAX_XML;
+            String wireError = gzip ? "compressed map exceeds 8 MiB" : "map XML exceeds 32 MiB";
             int total = connection.getContentLength();
-            if (total > MAX_DOWNLOAD) throw new MapFailure("map response too large", null);
+            if (total > wireLimit) throw new MapFailure(wireError, null);
             attempt.progress(0, total);
-            try (BoundedInput wire = new BoundedInput(connection.getInputStream(), MAX_DOWNLOAD, read -> attempt.progress(read, total));
-                 InputStream xml = new BoundedInput("gzip".equalsIgnoreCase(connection.getContentEncoding())
-                         ? new GZIPInputStream(wire) : wire, MAX_XML);
+            try (BoundedInput wire = new BoundedInput(connection.getInputStream(), wireLimit, wireError,
+                         read -> attempt.progress(read, total));
+                 InputStream expanded = gzip ? new BoundedInput(new GZIPInputStream(wire), MAX_XML,
+                         "expanded map XML exceeds 32 MiB", null) : null;
                  BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new BoundedCsv(new FileOutputStream(attempt.file)), "UTF-8"))) {
                 try {
-                    OverpassRoadParser.parse(Xml.newPullParser(), xml, writer);
+                    OverpassRoadParser.parse(Xml.newPullParser(), expanded == null ? wire : expanded, writer);
                 } catch (OverpassRoadParser.AreaLimitException e) {
                     throw new MapFailure(e.getMessage(), e);
                 } catch (OverpassRoadParser.ResponseException e) {
@@ -492,16 +506,18 @@ final class OnlineRoads {
     private static final class BoundedInput extends FilterInputStream {
         private final int limit;
         private final Progress progress;
+        private final String limitError;
         private int left;
 
         BoundedInput(InputStream stream, int limit) {
-            this(stream, limit, null);
+            this(stream, limit, "offline map exceeds import limit", null);
         }
 
-        BoundedInput(InputStream stream, int limit, Progress progress) {
+        BoundedInput(InputStream stream, int limit, String limitError, Progress progress) {
             super(stream);
             this.limit = limit;
             this.left = limit;
+            this.limitError = limitError;
             this.progress = progress;
         }
 
@@ -509,7 +525,7 @@ final class OnlineRoads {
 
         private void received(int bytes) throws IOException {
             left -= bytes;
-            if (left < 0) throw new MapFailure("map response too large", null);
+            if (left < 0) throw new MapFailure(limitError, null);
             if (progress != null) progress.received(readBytes());
         }
 

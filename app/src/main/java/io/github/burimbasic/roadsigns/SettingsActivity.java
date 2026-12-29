@@ -491,7 +491,7 @@ public final class SettingsActivity extends Activity {
         String transfer = prefs.getString(OnlineRoads.DOWNLOAD_PROGRESS, "");
         long lastBytes = prefs.getLong(OnlineRoads.LAST_DOWNLOAD, -1);
         downloadStatus.setText(transfer.isEmpty() && lastBytes >= 0
-                ? "Last cell downloaded · " + RoadCache.formatBytes(lastBytes) : transfer);
+                ? "Last saved cell · " + RoadCache.formatBytes(lastBytes) : transfer);
         downloadStatus.setVisibility(transfer.isEmpty() && lastBytes < 0 ? View.GONE : View.VISIBLE);
         cacheStatus.setText(prefs.getString(RoadCache.STATUS, "Checking cache…"));
         cacheLimit.setText("Cache limit · " + RoadCache.limitMiB(prefs) + " MiB");
