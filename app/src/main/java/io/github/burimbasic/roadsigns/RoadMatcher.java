@@ -3,10 +3,13 @@ package io.github.burimbasic.roadsigns;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 public final class RoadMatcher {
     static final double METERS_PER_DEGREE = 111195;
-    private static final double MAX_OFFSET = 12;
+    private static final double MIN_SIGN_LEAD_M = 10;
+    private static final double STRAIGHT_COS = Math.cos(Math.toRadians(45));
     private static final double MAX_HEADING_ERROR = 30;
     static final int DEFAULT_ACCURACY_M = 10;
 
@@ -87,10 +90,14 @@ public final class RoadMatcher {
     }
 
     static String fixProblem(SignMatcher.Fix fix, int maxAccuracy) {
+        return fixProblem(fix, maxAccuracy, true);
+    }
+
+    private static String fixProblem(SignMatcher.Fix fix, int maxAccuracy, boolean requireMoving) {
         if (fix.ageMs < 0 || fix.ageMs > 3000) return "GPS position is stale";
         if (!(Math.abs(fix.lat) < 89.9 && Math.abs(fix.lon) <= 180)) return "GPS position outside map coverage";
         if (!DriveDisplay.validSpeed(fix.speed * 3.6)) return "GPS speed invalid";
-        if (!(fix.speed * 3.6 >= DriveDisplay.START_KMH)) return "Waiting for movement (5 km/h minimum)";
+        if (requireMoving && fix.speed * 3.6 < DriveDisplay.START_KMH) return "Waiting for movement (5 km/h minimum)";
         if (!(fix.heading >= 0 && fix.heading < 360)) return "GPS direction unavailable";
         if (!(fix.accuracy > 0) || Double.isInfinite(fix.accuracy)) return "GPS accuracy unavailable";
         if (fix.accuracy > maxAccuracy) return "GPS accuracy ±" + Math.round(fix.accuracy) + " m; limit " + maxAccuracy + " m";
@@ -109,10 +116,18 @@ public final class RoadMatcher {
         String problem = fixProblem(fix, maxAccuracy);
         if (problem != null) return new Match(RoadRules.NONE, problem);
         if (segments.isEmpty()) return new Match(RoadRules.NONE, "No road segments nearby in the downloaded map");
-        return matchCandidates(candidates(fix, segments), fix.accuracy);
+        return matchCandidates(candidates(fix, segments), fix, segments);
     }
 
-    static Match matchCandidates(List<Candidate> candidates, double accuracy) {
+    static Match atCurb(SignMatcher.Fix fix, List<Segment> segments, int maxAccuracy) {
+        if (fixProblem(fix, maxAccuracy, false) != null) return new Match(RoadRules.NONE, null);
+        return matchCandidates(candidates(fix, segments), fix, segments);
+    }
+
+    static Match matchCandidates(List<Candidate> candidates, SignMatcher.Fix fix, List<Segment> segments) {
+        double accuracy = fix.accuracy;
+        double lead = Math.min(60, MIN_SIGN_LEAD_M + fix.speed * 1.2);
+        PointApproaches points = new PointApproaches(segments);
         RoadRules common = null;
         boolean speedConflict = false;
         int firstSpeed = -1;
@@ -125,7 +140,6 @@ public final class RoadMatcher {
         for (Candidate candidate : candidates) {
             Segment segment = candidate.segment;
             RoadRules rules = candidate.forward ? segment.forward : segment.backward;
-            boolean approach = candidate.projected && candidate.remaining() <= 90;
             boolean onCandidate = candidate.onRoad();
             if (candidate.projected) {
                 CameraApproach path = candidate.forward ? segment.forwardCamera : segment.backwardCamera;
@@ -134,8 +148,7 @@ public final class RoadMatcher {
                 cameraOffsets.add(candidate.offset);
             }
             if (onCandidate) {
-                List<String> signs = !approach ? Collections.emptyList()
-                        : candidate.forward ? segment.forwardPoints : segment.backwardPoints;
+                List<String> signs = points.ahead(segment, candidate.forward, candidate.remaining(), lead);
                 approaches.add(signs);
                 approachDistances.add(candidate.offset);
                 nearestApproach = Math.min(nearestApproach, candidate.offset);
@@ -183,7 +196,9 @@ public final class RoadMatcher {
             this.progress = (forward ? clamped : 1 - clamped) * length;
         }
 
-        boolean onRoad() { return projected && offset <= MAX_OFFSET; }
+        boolean onRoad() {
+            return projected && offset <= (forward ? segment.forward : segment.backward).carriagewayRadius();
+        }
         double remaining() { return length - progress; }
     }
 
@@ -203,16 +218,76 @@ public final class RoadMatcher {
             double projection = -(ax * dx + ay * dy) / lengthSquared;
             double clamped = Math.max(0, Math.min(1, projection));
             double distance = Math.hypot(ax + clamped * dx, ay + clamped * dy);
-            if (distance > MAX_OFFSET + fix.accuracy || Math.abs(projection - clamped) * length > fix.accuracy) continue;
+            if (Math.abs(projection - clamped) * length > fix.accuracy) continue;
             double alignment = (dx * east + dy * north) / length;
             if (Math.abs(alignment) < threshold) continue;
             boolean forward = alignment >= 0;
-            if ((forward ? segment.forward : segment.backward).speed >= 0) {
+            RoadRules rule = forward ? segment.forward : segment.backward;
+            if (rule.speed >= 0 && distance <= rule.carriagewayRadius() + fix.accuracy) {
                 double right = (dx * ay - dy * ax) / length * (forward ? 1 : -1);
                 found.add(new Candidate(segment, forward, projection, clamped, distance, length, right));
             }
         }
         return found;
+    }
+
+    private static final class PointApproaches {
+        private final List<Segment> segments;
+        private Map<String, List<Segment>> exits;
+
+        PointApproaches(List<Segment> segments) { this.segments = segments; }
+
+        List<String> ahead(Segment current, boolean forward, double distance, double limit) {
+            for (int step = 0; step < 12 && distance <= limit; step++) {
+                List<String> signs = forward ? current.forwardPoints : current.backwardPoints;
+                if (!signs.isEmpty()) return signs;
+                if (exits == null) {
+                    exits = new HashMap<>();
+                    for (Segment s : segments) {
+                        if (s.forward.speed >= 0) index(s.latA, s.lonA, s);
+                        if (s.backward.speed >= 0) index(s.latB, s.lonB, s);
+                    }
+                }
+                double lat = forward ? current.latB : current.latA;
+                double lon = forward ? current.lonB : current.lonA;
+                List<Segment> adjacent = exits.get(key(lat, lon));
+                if (adjacent == null) break;
+                Segment next = null;
+                boolean nextForward = false;
+                for (Segment s : adjacent) {
+                    if (s == current) continue;
+                    boolean start = s.latA == lat && s.lonA == lon;
+                    if (!straight(current, forward, s, start)) continue;
+                    if (next != null) return Collections.emptyList();
+                    next = s;
+                    nextForward = start;
+                }
+                if (next == null) break;
+                distance += distance(next.latA, next.lonA, next.latB, next.lonB);
+                current = next;
+                forward = nextForward;
+            }
+            return Collections.emptyList();
+        }
+
+        private void index(double lat, double lon, Segment segment) {
+            String id = key(lat, lon);
+            List<Segment> edges = exits.get(id);
+            if (edges == null) {
+                edges = new ArrayList<>();
+                exits.put(id, edges);
+            }
+            edges.add(segment);
+        }
+
+        private static String key(double lat, double lon) { return lat + "," + lon; }
+
+        private static boolean straight(Segment a, boolean f, Segment b, boolean g) {
+            double scale = Math.cos(Math.toRadians((a.latA + a.latB) / 2));
+            double x = longitudeDelta(a.lonB, a.lonA) * scale, y = a.latB - a.latA;
+            double u = longitudeDelta(b.lonB, b.lonA) * scale, v = b.latB - b.latA;
+            return (f == g ? 1 : -1) * (x * u + y * v) >= STRAIGHT_COS * Math.hypot(x, y) * Math.hypot(u, v);
+        }
     }
 
     static double distance(double latA, double lonA, double latB, double lonB) {

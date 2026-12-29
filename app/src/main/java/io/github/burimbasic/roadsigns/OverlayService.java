@@ -47,6 +47,8 @@ public final class OverlayService extends Service implements LocationListener {
     private Location lastFix;
     private Location previousFix;
     private Location stopAnchor;
+    private double lastMovingHeading = Double.NaN;
+    private long lastMovingHeadingTime;
     private long previewUntil;
     private boolean listening;
     private final DriveDisplay driveDisplay = new DriveDisplay();
@@ -179,6 +181,8 @@ public final class OverlayService extends Service implements LocationListener {
             prefs.edit().putString(GPS_STATUS, gpsStatus).apply();
         }
         boolean auto = prefs.getBoolean("auto_area", true);
+        boolean roadMode = prefs.getBoolean("road_mode", false);
+        boolean useCache = auto || (!roadMode && prefs.getInt("count", 0) == 0);
         boolean fresh = l != null && age >= 0 && age <= 3000;
         double kmh = fresh && l.hasSpeed() ? l.getSpeed() * 3.6 : Double.NaN;
         boolean validSpeed = DriveDisplay.validSpeed(kmh);
@@ -191,6 +195,7 @@ public final class OverlayService extends Service implements LocationListener {
         boolean active = driveDisplay.update(kmh, now, stable);
         if (!active) {
             stopAnchor = null;
+            lastMovingHeading = Double.NaN;
             roadTrace.reset();
             clearHeldSigns();
             String reason = l == null ? "No GPS position" : !fresh ? "GPS position is stale"
@@ -207,6 +212,10 @@ public final class OverlayService extends Service implements LocationListener {
         if (l.hasAccuracy() && l.getAccuracy() > 0 && l.getAccuracy() <= 100
                 && prefs.getBoolean(SHOW_SPEED, false)) conditions.update(l.getLatitude(), l.getLongitude());
         if (!driving) {
+            if ((useCache || roadMode) && l.hasAccuracy() && !Double.isNaN(lastMovingHeading)
+                    && now - lastMovingHeadingTime <= 20_000) {
+                updateParking(l, age, kmh, useCache);
+            }
             present(heldSigns, demo, kmh, 0, null);
             signStatus("Holding last signs at low speed", false);
             return;
@@ -216,6 +225,8 @@ public final class OverlayService extends Service implements LocationListener {
             noSign(!l.hasAccuracy() ? "GPS accuracy unavailable" : "GPS direction unavailable", true, true, kmh, demo);
             return;
         }
+        lastMovingHeading = heading;
+        lastMovingHeadingTime = now;
         RoadRules rules;
         CameraApproach camera = null;
         String matchReason = null;
@@ -224,21 +235,20 @@ public final class OverlayService extends Service implements LocationListener {
         try {
             SignMatcher.Fix fix = new SignMatcher.Fix(l.getLatitude(), l.getLongitude(),
                     heading, l.getSpeed(), l.getAccuracy(), age);
-            boolean roadMode = prefs.getBoolean("road_mode", false);
-            if (auto || roadMode) {
+            if (useCache || roadMode) {
                 String problem = RoadMatcher.fixProblem(fix, maxAccuracy);
                 if (problem != null) {
                     noSign(problem, true, true, kmh, demo);
                     return;
                 }
-                List<RoadMatcher.Segment> segments = auto
+                List<RoadMatcher.Segment> segments = useCache
                         ? online.cachedNearby(fix.lat, fix.lon) : roads.nearby(fix.lat, fix.lon);
                 if (segments == null) {
                     noSign("Current map cell is not stored offline", true, true, kmh, demo);
                     return;
                 }
-                if (traceAuto != auto) roadTrace.reset();
-                traceAuto = auto;
+                if (traceAuto != useCache) roadTrace.reset();
+                traceAuto = useCache;
                 RoadMatcher.Match match = roadTrace.update(fix, fixTime, segments, maxAccuracy);
                 rules = match.rules;
                 camera = match.camera;
@@ -264,8 +274,8 @@ public final class OverlayService extends Service implements LocationListener {
             RoadRules shownRules = holding
                     ? new RoadRules(confirmedLimit, rules.noOvertaking, rules.weightTenths, rules.mapped) : rules;
             String cameraLabel = cameraLabel(camera, demo);
-            if (shownRules.speed <= 0) cameraLabel = null;
             List<String> signs = displaySigns(shownRules, kmh < 30 && nearCurb);
+            if (cameraLabel != null && signs.isEmpty()) signs = java.util.Collections.singletonList("");
             if (signs.isEmpty() && cameraLabel == null) {
                 noSign(matchReason == null ? "No matching sign illustrations for this road" : matchReason,
                         true, true, kmh, demo);
@@ -286,6 +296,28 @@ public final class OverlayService extends Service implements LocationListener {
                     + (cameraLabel == null ? "" : " · camera " + cameraLabel), driving);
         } catch (RuntimeException e) {
             noSign("Android blocked the overlay (" + e.getClass().getSimpleName() + ")", true, true, kmh, demo);
+        }
+    }
+
+    private void updateParking(Location fix, long age, double kmh, boolean useCache) {
+        try {
+            List<RoadMatcher.Segment> segments = useCache
+                    ? online.cachedNearby(fix.getLatitude(), fix.getLongitude())
+                    : roads.nearby(fix.getLatitude(), fix.getLongitude());
+            if (segments == null) return;
+            RoadMatcher.Match atCurb = RoadMatcher.atCurb(new SignMatcher.Fix(
+                    fix.getLatitude(), fix.getLongitude(), lastMovingHeading, kmh / 3.6, fix.getAccuracy(), age),
+                    segments, maxAccuracy(prefs));
+            List<String> revised = new java.util.ArrayList<>(heldSigns);
+            for (int i = revised.size() - 1; i >= 0; i--) {
+                if (RoadRules.isParking(revised.get(i))) revised.remove(i);
+            }
+            if (atCurb.nearRightCurb) for (String code : displaySigns(atCurb.rules, true)) {
+                if (RoadRules.isParking(code) && revised.size() < maxSigns()) revised.add(code);
+            }
+            heldSigns = revised;
+        } catch (RuntimeException e) {
+            android.util.Log.w("RoadSigns", "Could not read curb restrictions", e);
         }
     }
 

@@ -34,7 +34,7 @@ final class RoadTrace {
         }
         if (previous != null && time == lastTime) return result;
         List<RoadMatcher.Candidate> candidates = RoadMatcher.candidates(fix, segments);
-        RoadMatcher.Match immediate = RoadMatcher.matchCandidates(candidates, fix.accuracy);
+        RoadMatcher.Match immediate = RoadMatcher.matchCandidates(candidates, fix, segments);
         if (candidates.isEmpty()) {
             reset();
             return immediate;
@@ -59,7 +59,7 @@ final class RoadTrace {
         lastFix = fix;
         lastTime = time;
         result = count == MIN_FIXES && traveled >= MIN_TRAVEL_METERS && reachable.size() < candidates.size()
-                ? RoadMatcher.matchCandidates(reachable, fix.accuracy) : immediate;
+                ? RoadMatcher.matchCandidates(reachable, fix, segments) : immediate;
         return result;
     }
 
@@ -69,7 +69,7 @@ final class RoadTrace {
         for (RoadMatcher.Candidate candidate : all) if (candidate.onRoad()) nearest = Math.min(nearest, candidate.offset);
         for (RoadMatcher.Candidate candidate : connected) if (candidate.onRoad()) onPath = Math.min(onPath, candidate.offset);
         // Abandon old hypotheses when fresh fixes now favor a disconnected lane or road.
-        return onPath <= Math.min(8, accuracy) && onPath <= nearest + Math.min(4, accuracy / 2);
+        return onPath <= nearest + Math.min(4, accuracy / 2) && !Double.isInfinite(onPath);
     }
 
     private List<RoadMatcher.Candidate> connected(List<RoadMatcher.Segment> segments,

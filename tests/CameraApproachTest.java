@@ -59,6 +59,46 @@ public final class CameraApproachTest {
                 degrees(300), degrees(4), 60, 60);
         expect(RoadMatcher.match(fix, Arrays.asList(main, wrong)).camera == null, "ambiguous adjacent segment stays silent");
 
+        java.util.Map<String, String> highway = new java.util.HashMap<>();
+        highway.put("oneway", "yes");
+        highway.put("lanes", "7");
+        RoadRules wide = RoadRules.forWay(highway)[0];
+        RoadMatcher.Segment wideRoad = new RoadMatcher.Segment(degrees(-100), 0, degrees(300), 0,
+                wide, reverse, Collections.emptyList(), Collections.emptyList(), new CameraApproach(55, 200), null);
+        for (int offset : new int[]{-15, 0, 15}) {
+            SignMatcher.Fix lane = new SignMatcher.Fix(0, degrees(offset), 0, 10, 4, 0);
+            expect(RoadMatcher.match(lane, Collections.singletonList(wideRoad)).camera != null,
+                    "same directed camera visible across mapped wide carriageway");
+        }
+        expect(RoadMatcher.match(new SignMatcher.Fix(0, degrees(-15), 180, 10, 4, 0),
+                Collections.singletonList(wideRoad)).camera == null, "opposite direction stays silent");
+        expect(!wide.hasSigns(), "lane metadata is not a displayed sign");
+
+        RoadMatcher.Segment shortLeg = new RoadMatcher.Segment(degrees(-20), 0, degrees(-4), 0, forward, reverse);
+        RoadMatcher.Segment marked = new RoadMatcher.Segment(degrees(-4), 0, 0, 0, forward, reverse,
+                Collections.singletonList("give_way"), Collections.emptyList());
+        SignMatcher.Fix before = new SignMatcher.Fix(degrees(-10), 0, 0, 5, 2, 0);
+        expect(RoadMatcher.match(before, Arrays.asList(shortLeg, marked)).rules.mapped.contains("give_way"),
+                "yield visible ten metres ahead across a short segment boundary");
+        RoadMatcher.Segment branch = new RoadMatcher.Segment(degrees(-4), 0, 0, degrees(2), forward, reverse);
+        expect(!RoadMatcher.match(before, Arrays.asList(shortLeg, marked, branch)).rules.mapped.contains("give_way"),
+                "do not predict yield on one arm of an ambiguous fork");
+
+        java.util.Map<String, String> curb = new java.util.HashMap<>();
+        curb.put("parking:right:restriction", "no_stopping");
+        RoadRules[] curbRules = RoadRules.forWay(curb);
+        RoadMatcher.Segment curbRoad = new RoadMatcher.Segment(degrees(-30), 0, degrees(30), 0,
+                curbRules[0], curbRules[1]);
+        RoadMatcher.Match parked = RoadMatcher.atCurb(new SignMatcher.Fix(0, degrees(5), 0, 0, 2, 0),
+                Collections.singletonList(curbRoad), 10);
+        expect(parked.nearRightCurb && parked.rules.mapped.contains("RU:3.27"), "read mapped curb restriction while parked");
+        curb.clear();
+        curb.put("traffic_sign", "city_limit");
+        curb.put("city_limit", "end");
+        curb.put("colour:back", "white");
+        curb.put("noname", "yes");
+        expect(RoadRules.pointCodes(curb).contains("city_end_outline"), "mapped unsigned-name town outline is visible");
+
         RoadCameras fork = new RoadCameras();
         RoadCameras.Leg approach = leg("20", "Р-1", "10", "11", 0, 300, 0, true, false);
         fork.add(approach);

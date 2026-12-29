@@ -77,6 +77,8 @@ final class SignArtwork {
     static String code(String sign) {
         if (sign.startsWith("city_begin:")) return "5.23.1";
         if (sign.startsWith("city_end:")) return "5.24.1";
+        if ("city_begin_outline".equals(sign)) return "5.23.2";
+        if ("city_end_outline".equals(sign)) return "5.24.2";
         if (RoadRules.isStop(sign)) return "2.5";
         if (RoadRules.isYield(sign)) return "2.4";
         switch (sign) {

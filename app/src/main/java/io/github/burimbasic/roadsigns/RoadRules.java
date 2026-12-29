@@ -13,6 +13,7 @@ final class RoadRules {
     final boolean noOvertaking;
     final int weightTenths;
     final List<String> mapped;
+    private static final String LANES = "carriageway_lanes_";
 
     RoadRules(int speed, boolean noOvertaking, int weightTenths) {
         this(speed, noOvertaking, weightTenths, Collections.emptyList());
@@ -30,7 +31,9 @@ final class RoadRules {
     }
 
     int signCount() {
-        return (speed > 0 ? 1 : 0) + (noOvertaking ? 1 : 0) + (weightTenths > 0 ? 1 : 0) + mapped.size();
+        int count = (speed > 0 ? 1 : 0) + (noOvertaking ? 1 : 0) + (weightTenths > 0 ? 1 : 0);
+        for (String code : mapped) if (!code.startsWith(LANES)) count++;
+        return count;
     }
 
     List<String> displayed(int maximum) {
@@ -39,7 +42,8 @@ final class RoadRules {
     }
 
     List<String> ranked() {
-        List<String> signs = new ArrayList<>(mapped);
+        List<String> signs = new ArrayList<>();
+        for (String code : mapped) if (!code.startsWith(LANES)) signs.add(code);
         if (speed > 0) {
             for (int i = signs.size() - 1; i >= 0; i--) {
                 if (signs.get(i).startsWith("RU:3.24[")) signs.remove(i);
@@ -55,6 +59,7 @@ final class RoadRules {
     private static int priority(String code) {
         if (isStop(code)) return 0;
         if (isYield(code)) return 1;
+        if (code.startsWith("city_")) return 2;
         if (code.equals("RU:3.1") || code.equals("no_entry")) return 2;
         if (code.startsWith("speed=") || code.startsWith("RU:3.24[")) return 3;
         if (isParking(code)) return 6;
@@ -114,8 +119,26 @@ final class RoadRules {
         if (speed < 0 || !directionCertain) return new RoadRules(speed, false, 0);
         String passing = directional(tags, "overtaking", direction);
         int weight = weightCertain ? parseWeight(directional(tags, "maxweight", direction)) : 0;
-        return new RoadRules(speed, overtakingCertain && "no".equals(passing), weight,
-                waySigns(tags, direction));
+        List<String> signs = waySigns(tags, direction);
+        String one = tags.get("oneway");
+        String lanes = tags.get("lanes:" + direction);
+        if (lanes == null && ("yes".equals(one) || "1".equals(one) || "true".equals(one)
+                || "-1".equals(one) || (one == null && "motorway".equals(tags.get("highway"))))) {
+            lanes = tags.get("lanes");
+        }
+        // Persist this geometry hint alongside rules so existing SQLite cells stay readable.
+        if (lanes != null && lanes.matches("[4-9]")) signs.add(0, LANES + lanes);
+        return new RoadRules(speed, overtakingCertain && "no".equals(passing), weight, signs);
+    }
+
+    double carriagewayRadius() {
+        for (String code : mapped) {
+            if (code.startsWith(LANES) && code.length() == LANES.length() + 1) {
+                int lanes = code.charAt(LANES.length()) - '0';
+                if (lanes >= 4 && lanes <= 9) return Math.min(19, lanes * 1.9 + 6);
+            }
+        }
+        return 12;
     }
 
     private static List<String> waySigns(Map<String, String> tags, String direction) {
@@ -235,9 +258,11 @@ final class RoadRules {
                 String name = tags.get("name");
                 String boundary = tags.get("city_limit");
                 String color = tags.get("colour:back");
-                if (name != null && name.matches("[А-Яа-яЁёA-Za-z0-9 -]{1,32}") && "white".equals(color)
-                        && ("begin".equals(boundary) || "end".equals(boundary))) {
+                if (!"white".equals(color) || !("begin".equals(boundary) || "end".equals(boundary))) continue;
+                if (name != null && name.matches("[А-Яа-яЁёA-Za-z0-9 -]{1,32}")) {
                     signs.add("city_" + boundary + ":" + name.replace(' ', '_'));
+                } else if ("yes".equals(tags.get("noname"))) {
+                    signs.add("city_" + boundary + "_outline");
                 }
             } else if ("maxspeed".equals(sign) || "RU:3.24".equals(sign) || sign.startsWith("RU:3.24_")) {
                 int value = sign.startsWith("RU:3.24_") ? OsmLimits.numericSpeed(sign.substring(8)) : speed;

@@ -167,12 +167,17 @@ final class OverpassRoadParser {
             for (Piece piece : pieces) routes.add(piece.cameraLeg());
             routes.resolve(cameras);
         }
+        Map<String, Integer> signArrivals = new HashMap<>();
+        for (Piece piece : pieces) {
+            if (piece.rules[0].speed >= 0 && signNodes.containsKey(piece.end)) addArrival(signArrivals, piece.end);
+            if (piece.rules[1].speed >= 0 && signNodes.containsKey(piece.start)) addArrival(signArrivals, piece.start);
+        }
         Map<Integer, List<RoadsideSigns.Approach>> approaches = roadside.finish();
         for (int index = 0; index < pieces.size(); index++) {
             Piece p = pieces.get(index);
             p.applyZone(zones[index]);
-            List<String> f = pointSigns(signNodes, signWayCounts, p.end, p.last, "forward", p.rules[0], p.rules[1]);
-            List<String> b = pointSigns(signNodes, signWayCounts, p.start, p.first, "backward", p.rules[1], p.rules[0]);
+            List<String> f = pointSigns(signNodes, signWayCounts, signArrivals, p.end, p.last, "forward", p.rules[0], p.rules[1]);
+            List<String> b = pointSigns(signNodes, signWayCounts, signArrivals, p.start, p.first, "backward", p.rules[1], p.rules[0]);
             count += p.write(writer, approaches.get(index), f, b);
             if (count > MAX_ROWS) throw new AreaLimitException("too many road segments");
         }
@@ -194,13 +199,20 @@ final class OverpassRoadParser {
         return value == null ? Double.NaN : Double.parseDouble(value);
     }
 
+    private static void addArrival(Map<String, Integer> arrivals, String id) {
+        Integer old = arrivals.get(id);
+        arrivals.put(id, old == null ? 1 : old + 1);
+    }
+
     private static List<String> pointSigns(Map<String, Map<String, String>> tags,
-            Map<String, Integer> counts, String id, boolean endpoint, String direction,
+            Map<String, Integer> counts, Map<String, Integer> arrivals, String id, boolean endpoint, String direction,
             RoadRules rule, RoadRules other) {
         Map<String, String> node = tags.get(id);
         if (rule.speed < 0 || node == null) return Collections.emptyList();
         boolean sharedEndpoint = endpoint && !Integer.valueOf(1).equals(counts.get(id));
-        if (!sharedEndpoint) return RoadRules.pointSigns(node, direction, other.speed < 0);
+        if (!sharedEndpoint || (other.speed < 0 && Integer.valueOf(1).equals(arrivals.get(id)))) {
+            return RoadRules.pointSigns(node, direction, other.speed < 0);
+        }
         // Crossing nodes belong to every road geometry that actually runs through the crossing.
         if ("crossing".equals(node.get("highway")) && RoadRules.directionTag(node) == null
                 && RoadRules.pointCodes(node).contains("RU:5.19.1")) return Collections.singletonList("RU:5.19.1");
