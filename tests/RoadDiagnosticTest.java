@@ -47,11 +47,14 @@ public final class RoadDiagnosticTest {
         RoadRules selected = new RoadRules(40, false, 0, generic[0].mapped);
         if (!selected.displayed(2).equals(Arrays.asList("RU:2.4", "speed=40"))
                 || selected.displayed(8).size() != 4) throw new AssertionError("Display priority or limit");
-        RoadMatcher.Segment approach = new RoadMatcher.Segment(-.001, 0, .0003, 0,
+        RoadMatcher.Segment approach = new RoadMatcher.Segment(-.001, 0, .00015, 0,
                 RoadRules.NONE, RoadRules.NONE, Collections.singletonList("stop"), Collections.emptyList());
         if (!RoadMatcher.match(good, Collections.singletonList(approach)).rules.mapped.contains("stop")
                 || RoadMatcher.match(reverse, Collections.singletonList(approach)).rules.hasSigns())
             throw new AssertionError("Point sign shown outside its approach");
+        SignMatcher.Fix early = new SignMatcher.Fix(-.0002, 0, 0, 12, 5, 1000);
+        if (RoadMatcher.match(early, Collections.singletonList(approach)).rules.hasSigns())
+            throw new AssertionError("Point sign was displayed before the warning distance");
         tags.clear();
         tags.put("parking:right:restriction", "no_stopping");
         tags.put("parking:left:restriction", "no_parking");

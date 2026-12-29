@@ -28,7 +28,7 @@ public final class NetworkStateTest {
         time.set(2_000);
         status.poll(); // Intentionally leave the network worker blocked for the rest of the drive.
         RoadRules signs = new RoadRules(60, true, 0);
-        RoadMatcher.Segment cached = new RoadMatcher.Segment(-.001, 0, .0005, 0, signs, RoadRules.NONE,
+        RoadMatcher.Segment cached = new RoadMatcher.Segment(-.001, 0, .00015, 0, signs, RoadRules.NONE,
                 Collections.singletonList("RU:5.19.1"), Collections.emptyList(), new CameraApproach(12, 100), null);
         for (long now = 3_000; now <= 20_000; now += 1_000) {
             time.set(now);
