@@ -38,9 +38,13 @@ public final class OverlayService extends Service implements LocationListener {
     private OnlineRoads online;
     private OfflineArea offlineArea;
     private LiveConditions conditions;
-    private NetworkState network;
-    private static NetworkState sharedNetwork;
+    private NetworkState<Boolean> network;
+    private NetworkState<Integer> wifi;
+    private static NetworkState<Boolean> sharedNetwork;
+    private static NetworkState<Integer> sharedWifi;
     private static final java.util.concurrent.Executor CONNECTIVITY_WORKER =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final java.util.concurrent.Executor WIFI_WORKER =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private WindowManager.LayoutParams layout;
     private static final long LIMIT_HOLD_MS = 5000;
@@ -95,18 +99,37 @@ public final class OverlayService extends Service implements LocationListener {
         offlineArea = new OfflineArea(prefs, online);
         if (sharedNetwork == null) {
             Context app = getApplicationContext();
-            sharedNetwork = new NetworkState(CONNECTIVITY_WORKER, SystemClock::elapsedRealtime, () -> {
+            sharedNetwork = new NetworkState<>(CONNECTIVITY_WORKER, SystemClock::elapsedRealtime, false, () -> {
                 android.net.ConnectivityManager manager = (android.net.ConnectivityManager)
                         app.getSystemService(Context.CONNECTIVITY_SERVICE);
                 android.net.NetworkInfo active = manager == null ? null : manager.getActiveNetworkInfo();
                 return active != null && active.isConnected();
             });
         }
+        if (sharedWifi == null) {
+            Context app = getApplicationContext();
+            sharedWifi = new NetworkState<>(WIFI_WORKER, SystemClock::elapsedRealtime,
+                    LiveBadge.WIFI_DISCONNECTED, () -> wifiSignal(app));
+        }
         network = sharedNetwork;
+        wifi = sharedWifi;
         conditions = new LiveConditions(this, prefs, handler, network);
         windows = (WindowManager)getSystemService(WINDOW_SERVICE);
         gps = (LocationManager)getSystemService(LOCATION_SERVICE);
     }
+    private static int wifiSignal(Context app) {
+        android.net.ConnectivityManager connectivity = (android.net.ConnectivityManager)
+                app.getSystemService(Context.CONNECTIVITY_SERVICE);
+        android.net.NetworkInfo link = connectivity == null ? null
+                : connectivity.getNetworkInfo(android.net.ConnectivityManager.TYPE_WIFI);
+        if (link == null || !link.isConnected()) return LiveBadge.WIFI_DISCONNECTED;
+        android.net.wifi.WifiManager manager = (android.net.wifi.WifiManager)
+                app.getSystemService(Context.WIFI_SERVICE);
+        if (manager == null || !manager.isWifiEnabled()) return LiveBadge.WIFI_DISCONNECTED;
+        android.net.wifi.WifiInfo connection = manager.getConnectionInfo();
+        return connection == null ? LiveBadge.WIFI_DISCONNECTED : LiveBadge.wifiLevel(true, connection.getRssi());
+    }
+
     @Override public int onStartCommand(Intent intent,int flags,int id) {
         boolean demo = intent != null && ACTION_PREVIEW.equals(intent.getAction());
         boolean enabled = prefs.getBoolean("enabled", false);
@@ -193,7 +216,7 @@ public final class OverlayService extends Service implements LocationListener {
         boolean validSpeed = DriveDisplay.validSpeed(kmh);
         boolean driving = validSpeed && kmh >= DriveDisplay.START_KMH;
         if (auto || prefs.getBoolean(SHOW_SPEED, false)) network.poll();
-        if (auto) offlineArea.poll(l, age, network.available());
+        if (auto) offlineArea.poll(l, age, network.current());
         long fixTime = fresh ? l.getElapsedRealtimeNanos() / 1000000 : 0;
         long now = SystemClock.elapsedRealtime();
         boolean stable = validSpeed && stationaryPosition(l, driving);
@@ -488,8 +511,11 @@ public final class OverlayService extends Service implements LocationListener {
         boolean weatherEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_WEATHER, true);
         boolean trafficEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_TRAFFIC, true);
         LiveBadge.Weather weather = weatherEnabled ? (demo ? new LiveBadge.Weather(-3, 73, true) : conditions.weather()) : null;
-        int traffic = trafficEnabled ? (demo ? 6 : conditions.level()) : LiveBadge.NO_TRAFFIC;
-        boolean badgeSpace = prefs.getBoolean(CAMERA_SHOW, true) || weatherEnabled || trafficEnabled;
+        int traffic = trafficEnabled ? conditions.level() : LiveBadge.NO_TRAFFIC;
+        LiveBadge.ConnectionIcon connection = LiveBadge.connectionIcon(speed >= 0, traffic);
+        if (connection == LiveBadge.ConnectionIcon.WIFI) wifi.poll();
+        int wifiLevel = wifi.current();
+        boolean badgeSpace = prefs.getBoolean(CAMERA_SHOW, true) || connection != LiveBadge.ConnectionIcon.HIDDEN;
         if (signs.isEmpty() && speed < 0 && plaque == null && (view == null || !view.hasTiles())) {
             hide();
             return;
@@ -501,8 +527,8 @@ public final class OverlayService extends Service implements LocationListener {
                 || SignView.stripHeight(size, badgeSpace, plaque != null) > screen.y)) {
             size--;
         }
-        int width = SignView.stripWidth(size, signs, speed >= 0);
-        width = Math.min(screen.x, Math.max(width, SignView.plaqueWidth(size, plaque)));
+        int plaqueWidth = SignView.plaqueWidth(size, plaque == null ? null : plaque.road);
+        int width = Math.min(screen.x, Math.max(plaqueWidth, SignView.stripWidth(size, signs, speed >= 0)));
         if (view != null) width = Math.min(screen.x, Math.max(width, view.transitionWidth(size)));
         int height = SignView.stripHeight(size, badgeSpace, plaque != null);
         int horizontal = Math.max(0, Math.min(100, prefs.getInt("x", 100)));
@@ -519,7 +545,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.gravity = Gravity.TOP | Gravity.LEFT;
             layout.x = x;
             layout.y = y;
-            boolean changed = next.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic, fromLeft, plaque);
+            boolean changed = next.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, connection, traffic, wifiLevel, fromLeft, plaque, plaqueWidth);
             windows.addView(next, layout);
             view = next;
             scheduleStripSettled(changed);
@@ -532,7 +558,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.y = y;
             windows.updateViewLayout(view, layout);
         }
-        scheduleStripSettled(view.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic, fromLeft, plaque));
+        scheduleStripSettled(view.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, connection, traffic, wifiLevel, fromLeft, plaque, plaqueWidth));
     }
 
     private void scheduleStripSettled(boolean changed) {

@@ -3,22 +3,24 @@ package io.github.burimbasic.roadsigns;
 import java.util.concurrent.Executor;
 
 /** Checks Android connectivity off the reader thread, with no wait for a stuck probe. */
-final class NetworkState {
+final class NetworkState<T> {
     private static final long POLL_MS = 2_000;
     private static final long MAX_SAMPLE_AGE_MS = 8_000;
-    interface Probe { boolean isConnected(); }
+    interface Probe<T> { T read(); }
     interface Clock { long elapsed(); }
 
     private final Executor worker;
     private final Clock clock;
-    private final Probe probe;
+    private final T unavailable;
+    private final Probe<T> probe;
     private long nextPoll;
     private volatile boolean checking;
-    private volatile Sample sample;
+    private volatile Sample<T> sample;
 
-    NetworkState(Executor worker, Clock clock, Probe probe) {
+    NetworkState(Executor worker, Clock clock, T unavailable, Probe<T> probe) {
         this.worker = worker;
         this.clock = clock;
+        this.unavailable = unavailable;
         this.probe = probe;
     }
 
@@ -31,9 +33,9 @@ final class NetworkState {
         try {
             worker.execute(() -> {
                 try {
-                    sample = new Sample(now, probe.isConnected());
+                    sample = new Sample<>(now, probe.read());
                 } catch (RuntimeException ignored) {
-                    sample = new Sample(now, false);
+                    sample = new Sample<>(now, unavailable);
                 } finally {
                     checking = false;
                 }
@@ -43,20 +45,20 @@ final class NetworkState {
         }
     }
 
-    boolean available() {
-        Sample last = sample;
-        if (last == null || !last.connected) return false;
+    T current() {
+        Sample<T> last = sample;
+        if (last == null) return unavailable;
         long age = clock.elapsed() - last.startedAt;
-        return age >= 0 && age <= MAX_SAMPLE_AGE_MS;
+        return age >= 0 && age <= MAX_SAMPLE_AGE_MS ? last.value : unavailable;
     }
 
-    private static final class Sample {
+    private static final class Sample<T> {
         final long startedAt;
-        final boolean connected;
+        final T value;
 
-        Sample(long startedAt, boolean connected) {
+        Sample(long startedAt, T value) {
             this.startedAt = startedAt;
-            this.connected = connected;
+            this.value = value;
         }
     }
 }

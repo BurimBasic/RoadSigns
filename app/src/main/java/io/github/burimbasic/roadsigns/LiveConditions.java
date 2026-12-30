@@ -33,7 +33,7 @@ final class LiveConditions {
     private final Context app;
     private final SharedPreferences prefs;
     private final Handler handler;
-    private final NetworkState network;
+    private final NetworkState<Boolean> network;
     private final Source<LiveBadge.Weather> weather = new Source<>(5_000, LiveBadge.WEATHER_MAX_AGE_SECONDS);
     private final Source<Integer> traffic = new Source<>(2_000, LiveBadge.TRAFFIC_MAX_AGE_SECONDS);
     private boolean closed;
@@ -43,7 +43,7 @@ final class LiveConditions {
     private boolean citiesLoaded;
     private int city;
 
-    LiveConditions(Context app, SharedPreferences prefs, Handler handler, NetworkState network) {
+    LiveConditions(Context app, SharedPreferences prefs, Handler handler, NetworkState<Boolean> network) {
         this.app = app.getApplicationContext();
         this.prefs = prefs;
         this.handler = handler;
@@ -55,7 +55,7 @@ final class LiveConditions {
         lat = latitude;
         lon = longitude;
         positionAt = SystemClock.elapsedRealtime();
-        if (!network.available()) return;
+        if (!network.current()) return;
         if (prefs.getBoolean(SHOW_WEATHER, true)) {
             schedule(weather, WEATHER_URL, null,
                     "&current=temperature_2m,weather_code,is_day&temperature_unit=celsius&timeformat=unixtime&forecast_days=1",
@@ -107,7 +107,7 @@ final class LiveConditions {
 
     private <T> T current(Source<T> source, String endpoint, boolean cityWide) {
         Record<T> saved = source.cached;
-        if (!network.available() || SystemClock.elapsedRealtime() - positionAt > 10_000 || saved == null
+        if (!network.current() || SystemClock.elapsedRealtime() - positionAt > 10_000 || saved == null
                 || !endpoint.equals(saved.endpoint) || !LiveBadge.fresh(saved.observed, nowSeconds(), source.maxAge)
                 || (!cityWide && RoadMatcher.distance(lat, lon, saved.lat, saved.lon) > source.rangeMeters)) return null;
         return saved.value;

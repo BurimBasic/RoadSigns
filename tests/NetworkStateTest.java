@@ -17,14 +17,14 @@ public final class NetworkStateTest {
         AtomicBoolean connected = new AtomicBoolean(true);
         AtomicInteger calls = new AtomicInteger();
         Queue<Runnable> worker = new ArrayDeque<>();
-        NetworkState status = new NetworkState(worker::add, time::get, () -> {
+        NetworkState<Boolean> status = new NetworkState<>(worker::add, time::get, false, () -> {
             calls.incrementAndGet();
             return connected.get();
         });
         status.poll();
-        expect(calls.get() == 0 && !status.available(), "Startup must never wait for the probe");
+        expect(calls.get() == 0 && !status.current(), "Startup must never wait for the probe");
         worker.remove().run();
-        expect(status.available(), "A recent connection can be used");
+        expect(status.current(), "A recent connection can be used");
         time.set(2_000);
         status.poll(); // Intentionally leave the network worker blocked for the rest of the drive.
         RoadRules signs = new RoadRules(60, true, 0);
@@ -41,17 +41,26 @@ public final class NetworkStateTest {
             expect(result.rules.mapped.contains("RU:5.19.1"), "Show a cached crossing during the stall");
             expect(result.camera != null && result.camera.id == 12, "Match a cached camera during the stall");
         }
-        expect(!status.available(), "Expire the previous online state during a stall");
+        expect(!status.current(), "Expire the previous online state during a stall");
         worker.remove().run();
-        expect(!status.available(), "Do not reuse a delayed result as a fresh network check");
+        expect(!status.current(), "Do not reuse a delayed result as a fresh network check");
         status.poll();
         worker.remove().run();
-        expect(status.available(), "A fresh check restores networking");
+        expect(status.current(), "A fresh check restores networking");
         connected.set(false);
         time.addAndGet(2_000);
         status.poll();
         worker.remove().run();
-        expect(!status.available(), "Disconnection clears weather and traffic eligibility");
+        expect(!status.current(), "Disconnection clears weather and traffic eligibility");
+        Queue<Runnable> wifiWorker = new ArrayDeque<>();
+        NetworkState<Integer> wifi = new NetworkState<>(wifiWorker::add, time::get, 0,
+                () -> LiveBadge.wifiLevel(true, -65));
+        wifi.poll();
+        expect(wifi.current() == 0, "A Wi-Fi probe cannot hold up rendering");
+        wifiWorker.remove().run();
+        expect(wifi.current() == 2 && !status.current(), "Wi-Fi link does not require Internet access");
+        time.addAndGet(8_001);
+        expect(wifi.current() == 0, "A stale Wi-Fi signal is shown as disconnected");
         System.out.println("Cached road lookup during a stuck connectivity probe and reconnect passed");
     }
 }

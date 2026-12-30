@@ -2,9 +2,12 @@ package io.github.burimbasic.roadsigns;
 
 final class LiveBadge {
     static final int NO_TRAFFIC = -1;
+    static final int WIFI_DISCONNECTED = 0;
     static final long WEATHER_MAX_AGE_SECONDS = 30 * 60;
     static final long TRAFFIC_MAX_AGE_SECONDS = 10 * 60;
     static final int GREEN = 0xff63cf79, YELLOW = 0xffffce59, RED = 0xffec5459;
+
+    enum ConnectionIcon { HIDDEN, TRAFFIC, WIFI }
 
     enum Icon { SUN, MOON, CLOUD, FOG, RAIN, SNOW, STORM }
 
@@ -31,6 +34,17 @@ final class LiveBadge {
     }
 
     static boolean validTraffic(int level) { return level >= 0 && level <= 10; }
+
+    static ConnectionIcon connectionIcon(boolean speedVisible, int traffic) {
+        if (!speedVisible) return ConnectionIcon.HIDDEN;
+        return validTraffic(traffic) ? ConnectionIcon.TRAFFIC : ConnectionIcon.WIFI;
+    }
+
+    static int wifiLevel(boolean connected, int rssi) {
+        if (!connected || rssi <= -127 || rssi >= 0) return WIFI_DISCONNECTED;
+        if (rssi >= -60) return 3;
+        return rssi >= -72 ? 2 : 1;
+    }
 
     static int congestionColor(int level) {
         return level <= 3 ? GREEN : level <= 6 ? YELLOW : RED;

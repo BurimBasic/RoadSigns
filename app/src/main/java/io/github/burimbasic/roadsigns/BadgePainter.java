@@ -50,15 +50,14 @@ final class BadgePainter {
         canvas.restoreToCount(saved);
     }
 
-    void conditions(Canvas canvas, float center, int size, int band, LiveBadge.Weather weather, int level) {
-        boolean traffic = LiveBadge.validTraffic(level);
-        if (weather == null && !traffic) return;
+    void conditions(Canvas canvas, float center, int size, int band, LiveBadge.Weather weather,
+            LiveBadge.ConnectionIcon connection, int level, int wifiLevel) {
+        if (connection == LiveBadge.ConnectionIcon.HIDDEN) return;
         float height = band * .85f, pad = height * .13f, gap = height * .10f;
         float icon = height * .59f, font = height * .51f, light = height * .62f;
         paint.setTextSize(font);
         float degrees = weather == null ? 0 : paint.measureText(weather.degrees);
-        float width = 2 * pad + (weather == null ? 0 : icon + gap + degrees)
-                + (traffic ? light + (weather == null ? 0 : gap) : 0);
+        float width = 2 * pad + light + (weather == null ? 0 : icon + 2 * gap + degrees);
         int saved = begin(canvas, center, size, height, width);
         float x = pad;
         if (weather != null) {
@@ -66,7 +65,11 @@ final class BadgePainter {
             text(canvas, weather.degrees, x + icon + gap + degrees / 2, height / 2, font, Color.WHITE);
             x += icon + 2 * gap + degrees;
         }
-        if (traffic) trafficLight(canvas, x + light / 2, height / 2, height, light, level);
+        if (connection == LiveBadge.ConnectionIcon.TRAFFIC) {
+            trafficLight(canvas, x + light / 2, height / 2, height, light, level);
+        } else {
+            wifi(canvas, x + light / 2, height / 2, light, wifiLevel);
+        }
         canvas.restoreToCount(saved);
     }
 
@@ -90,6 +93,30 @@ final class BadgePainter {
         paint.setColor(LiveBadge.congestionColor(level));
         canvas.drawCircle(x, y, width * .45f, paint);
         text(canvas, Integer.toString(level), x, y, width * (level == 10 ? .58f : .68f), 0xff151515);
+    }
+
+    private void wifi(Canvas canvas, float x, float y, float width, int level) {
+        float origin = y + width * .37f;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(width * .095f);
+        for (int ring = 1; ring <= 3; ring++) {
+            float radius = width * (.16f + .18f * ring);
+            bounds.set(x - radius, origin - radius, x + radius, origin + radius);
+            paint.setColor(ring <= level ? ICON : 0xff687781);
+            canvas.drawArc(bounds, 226, 88, false, paint);
+        }
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(level > 0 ? ICON : 0xff687781);
+        canvas.drawCircle(x, origin, width * .08f, paint);
+        if (level == LiveBadge.WIFI_DISCONNECTED) {
+            float half = width * .44f;
+            paint.setStrokeWidth(width * .19f);
+            paint.setColor(BACKGROUND);
+            canvas.drawLine(x - half, y - half, x + half, y + half, paint);
+            paint.setStrokeWidth(width * .08f);
+            paint.setColor(ICON);
+            canvas.drawLine(x - half, y - half, x + half, y + half, paint);
+        }
     }
 
     private void weatherIcon(Canvas canvas, LiveBadge.Icon icon, float x, float y, float r) {

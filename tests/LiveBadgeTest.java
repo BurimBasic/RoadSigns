@@ -8,6 +8,19 @@ public final class LiveBadgeTest {
     public static void main(String[] args) {
         expect(LiveBadge.validTraffic(0) && LiveBadge.validTraffic(10), "endpoints of scale");
         expect(!LiveBadge.validTraffic(-1) && !LiveBadge.validTraffic(11), "outside scale");
+        expect(LiveBadge.connectionIcon(true, LiveBadge.NO_TRAFFIC) == LiveBadge.ConnectionIcon.WIFI,
+                "Wi-Fi replaces missing traffic");
+        expect(LiveBadge.connectionIcon(true, 0) == LiveBadge.ConnectionIcon.TRAFFIC
+                && LiveBadge.connectionIcon(true, 10) == LiveBadge.ConnectionIcon.TRAFFIC,
+                "Valid traffic, including zero, takes precedence");
+        expect(LiveBadge.connectionIcon(false, 0) == LiveBadge.ConnectionIcon.HIDDEN
+                && LiveBadge.connectionIcon(false, LiveBadge.NO_TRAFFIC) == LiveBadge.ConnectionIcon.HIDDEN,
+                "Hide conditions with the current speed");
+        expect(LiveBadge.wifiLevel(false, -45) == LiveBadge.WIFI_DISCONNECTED
+                && LiveBadge.wifiLevel(true, -127) == LiveBadge.WIFI_DISCONNECTED
+                && LiveBadge.wifiLevel(true, -90) == 1
+                && LiveBadge.wifiLevel(true, -66) == 2
+                && LiveBadge.wifiLevel(true, -50) == 3, "Disconnected, weak, fair, and strong Wi-Fi");
         expect(LiveBadge.congestionColor(2) == LiveBadge.GREEN
                 && LiveBadge.congestionColor(6) == LiveBadge.YELLOW
                 && LiveBadge.congestionColor(9) == LiveBadge.RED, "color progression");
