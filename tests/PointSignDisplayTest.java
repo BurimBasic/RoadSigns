@@ -35,6 +35,11 @@ public final class PointSignDisplayTest {
         expect(state.visible(11100).isEmpty(), "backward GPS jitter cannot retrigger the crossing");
 
         state.reset();
+        state.update(crossing, fix(-12, 4), 12000, 12000);
+        state.lostApproach(15000);
+        expect(state.visible(15000).isEmpty(), "an unconfirmed crossing expires when GPS or matching is lost");
+
+        state.reset();
         List<PointSignDisplay.Point> exit = Collections.singletonList(point("city_end:Баковка", 0));
         state.update(exit, fix(-4, 8), 20000, 20000);
         expect(state.visible(24999).contains("city_end:Баковка"), "town sign holds for five seconds");

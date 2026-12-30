@@ -102,11 +102,14 @@ final class PointSignDisplay {
             lastTown = nextTown;
             townUntil = now + SLIDE_MS + TOWN_MS;
         }
+        if (fix.speed >= DriveDisplay.START_KMH / 3.6) lostApproach(now);
+    }
+
+    void lostApproach(long now) {
         Iterator<Seen> it = active.iterator();
         while (it.hasNext()) {
             Seen s = it.next();
-            if (s.exit == Long.MAX_VALUE && fix.speed >= DriveDisplay.START_KMH / 3.6
-                    && now - s.lastSeen > LOST_APPROACH_MS) it.remove();
+            if (s.exit == Long.MAX_VALUE && now - s.lastSeen > LOST_APPROACH_MS) it.remove();
         }
     }
 

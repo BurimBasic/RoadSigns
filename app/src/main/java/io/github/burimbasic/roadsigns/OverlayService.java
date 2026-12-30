@@ -385,6 +385,7 @@ public final class OverlayService extends Service implements LocationListener {
     }
 
     private void noSign(String reason, boolean driving, boolean active, double kmh, boolean demo) {
+        pointSigns.lostApproach(SystemClock.elapsedRealtime());
         if (active && confirmedLimit > 0 && SystemClock.elapsedRealtime() - limitFixTime <= LIMIT_HOLD_MS) {
             present(java.util.Collections.singletonList("speed=" + confirmedLimit), demo, kmh, 0, null);
             signStatus(reason + " · holding last speed limit", driving);
