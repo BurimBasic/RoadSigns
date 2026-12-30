@@ -58,6 +58,7 @@ final class SignView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Typeface type = TYPE;
     private final RectF bounds = new RectF();
+    private final Path railway = new Path();
     private final SignArtwork artwork;
     private List<String> signs = Collections.emptyList();
     private List<Slide> tiles = Collections.emptyList();
@@ -69,7 +70,7 @@ final class SignView extends View {
     private int warning;
     private boolean badgeSpace;
     private String camera;
-    private boolean cameraWanted;
+    private boolean cameraWanted, toll;
     private boolean fromLeft;
     private float cameraStart;
     private long cameraChanged;
@@ -88,7 +89,7 @@ final class SignView extends View {
         paint.setFilterBitmap(true);
     }
 
-    boolean showSigns(List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera,
+    boolean showSigns(List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera, boolean toll,
             LiveBadge.Weather weather, LiveBadge.ConnectionIcon connection, int traffic, int wifiLevel,
             boolean fromLeft, RoadLabels.Plaque plaque, int plaqueWidth) {
         this.plaque = plaque;
@@ -101,6 +102,7 @@ final class SignView extends View {
         this.speed = speed;
         this.badgeSpace = badgeSpace;
         this.fromLeft = fromLeft;
+        this.toll = toll;
         boolean wanted = camera != null;
         if (wanted != cameraWanted) {
             long now = SystemClock.uptimeMillis();
@@ -201,15 +203,20 @@ final class SignView extends View {
         long half = DriveDisplay.blinkHalfPeriod(warning);
         long phase = half == 0 ? 0 : now - warningSince;
         boolean limitVisible = half == 0 || (phase / half % 2 == 0);
-        boolean blinkingSign = false;
+        boolean hasLimit = false;
         List<Slide> drawOrder = new ArrayList<>(tiles);
         Collections.sort(drawOrder, (a, b) -> Float.compare(b.position(fraction), a.position(fraction)));
+        boolean crosswalk = false;
+        for (Slide tile : drawOrder) {
+            if (RoadRules.isCrosswalk(tile.code) && (tile.end > 0 || tile.reveal(fraction) > 0)) crosswalk = true;
+        }
         for (Slide tile : drawOrder) {
             boolean limit = tile.code.startsWith("speed=");
             float center = screenX(tile.position(fraction));
-            if (limit && tile.end > 0) { limitCenter = center; blinkingSign = true; }
+            if (limit && tile.end > 0) { limitCenter = center; hasLimit = true; }
             float reveal = tile.reveal(fraction);
-            if (tile.code.isEmpty() || reveal <= 0 || limit && !limitVisible) continue;
+            if (tile.code.isEmpty() || reveal <= 0 || limit && !limitVisible
+                    || crosswalk && RoadRules.isBump(tile.code)) continue;
             float r = tileWidth(tile.code, size) / 2f - 1;
             int saved = canvas.save();
             canvas.clipRect(center - r * reveal, top, center + r * reveal, top + size);
@@ -225,9 +232,17 @@ final class SignView extends View {
         else for (int i = tiles.size() - 1; i >= 0; i--) {
             if (tiles.get(i).end == 0) tiles.remove(i);
         }
-        if (camera != null && top > 0) drawCamera(canvas, limitCenter, top);
+        if (top > 0) {
+            boolean cameraVisible = camera != null && (cameraWanted || cameraPosition(now) > 0);
+            if (!cameraVisible) camera = null;
+            switch (LiveBadge.limitIcon(cameraVisible, toll, hasLimit)) {
+                case CAMERA: drawCamera(canvas, limitCenter, top); break;
+                case TOLL: badges.toll(canvas, limitCenter, size, top); break;
+                default: break;
+            }
+        }
         if (plaque != null) drawRoadPlaque(canvas, top + size + gap(size));
-        if (blinkingSign && half != 0) postInvalidateDelayed(half - phase % half);
+        if (hasLimit && half != 0) postInvalidateDelayed(half - phase % half);
         if (preview) {
             paint.setColor(0xfff5dd9f);
             float labelHeight = Math.max(8, size * .15f);
@@ -301,6 +316,10 @@ final class SignView extends View {
 
     private void drawSign(Canvas canvas, String sign, float x, float r) {
         float y = numberY;
+        if (RoadRules.UNKNOWN_RAILWAY_CROSSING.equals(sign)) {
+            drawRailwayCrossing(canvas, x, y, r);
+            return;
+        }
         if (RoadRules.PAID_PARKING.equals(sign)) {
             numberY = y - r * .24f;
             drawArtwork(canvas, "6.4", x, r * .70f);
@@ -325,6 +344,34 @@ final class SignView extends View {
             return;
         }
         drawArtwork(canvas, SignArtwork.code(sign), x, r);
+    }
+
+    private void drawRailwayCrossing(Canvas canvas, float x, float y, float r) {
+        railwayTriangle(x, y, r);
+        paint.setColor(0xffc51a20);
+        canvas.drawPath(railway, paint);
+        railwayTriangle(x, y + r * .05f, r * .78f);
+        paint.setColor(Color.WHITE);
+        canvas.drawPath(railway, paint);
+
+        paint.setColor(0xff202020);
+        bounds.set(x - r * .26f, y - r * .22f, x + r * .26f, y + r * .35f);
+        canvas.drawRoundRect(bounds, r * .10f, r * .10f, paint);
+        paint.setStrokeWidth(r * .06f);
+        canvas.drawLine(x - r * .15f, y + r * .33f, x - r * .28f, y + r * .49f, paint);
+        canvas.drawLine(x + r * .15f, y + r * .33f, x + r * .28f, y + r * .49f, paint);
+        paint.setColor(Color.WHITE);
+        canvas.drawRect(x - r * .16f, y - r * .12f, x + r * .16f, y + r * .05f, paint);
+        canvas.drawCircle(x - r * .13f, y + r * .22f, r * .045f, paint);
+        canvas.drawCircle(x + r * .13f, y + r * .22f, r * .045f, paint);
+    }
+
+    private void railwayTriangle(float x, float y, float r) {
+        railway.reset();
+        railway.moveTo(x, y - r * .90f);
+        railway.lineTo(x + r, y + r * .78f);
+        railway.lineTo(x - r, y + r * .78f);
+        railway.close();
     }
 
     private void drawCity(Canvas canvas, String sign, float x, float y, float r) {

@@ -50,6 +50,35 @@ final class BadgePainter {
         canvas.restoreToCount(saved);
     }
 
+    void toll(Canvas canvas, float center, int size, int band) {
+        float height = band * .85f, width = height * 2.15f;
+        int saved = begin(canvas, center, size, height, width);
+        paint.setColor(Color.WHITE);
+        paint.setStrokeWidth(height * .07f);
+        paint.setStyle(Paint.Style.STROKE);
+        float road = height * .63f;
+        canvas.drawLine(road - height * .31f, height * .76f, road - height * .15f, height * .24f, paint);
+        canvas.drawLine(road + height * .31f, height * .76f, road + height * .15f, height * .24f, paint);
+        for (int i = 0; i < 3; i++) {
+            float y = height * (.27f + .19f * i);
+            canvas.drawLine(road, y, road, y + height * .07f, paint);
+        }
+        // Draw the ruble as paths so KitKat's font does not need the glyph.
+        float x = height * 1.36f, y = height * .25f, base = height * .77f;
+        path.reset();
+        path.moveTo(x, base);
+        path.lineTo(x, y);
+        path.lineTo(x + height * .21f, y);
+        path.cubicTo(x + height * .41f, y, x + height * .41f, y + height * .25f,
+                x + height * .21f, y + height * .25f);
+        path.lineTo(x - height * .07f, y + height * .25f);
+        path.moveTo(x - height * .07f, y + height * .39f);
+        path.lineTo(x + height * .23f, y + height * .39f);
+        canvas.drawPath(path, paint);
+        paint.setStyle(Paint.Style.FILL);
+        canvas.restoreToCount(saved);
+    }
+
     void conditions(Canvas canvas, float center, int size, int band, LiveBadge.Weather weather,
             LiveBadge.ConnectionIcon connection, int level, int wifiLevel) {
         if (connection == LiveBadge.ConnectionIcon.HIDDEN) return;

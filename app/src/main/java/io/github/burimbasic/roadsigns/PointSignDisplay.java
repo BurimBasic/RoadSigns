@@ -118,7 +118,7 @@ final class PointSignDisplay {
         List<String> signs = new ArrayList<>();
         if (town != null) signs.add(town.code);
         for (Seen s : active) if (s.exit > now && !signs.contains(s.point.code)) signs.add(s.point.code);
-        return signs;
+        return RoadRules.preferCrosswalk(signs);
     }
 
     long nextChange(long now) {

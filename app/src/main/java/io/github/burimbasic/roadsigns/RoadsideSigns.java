@@ -61,9 +61,13 @@ final class RoadsideSigns {
         final List<String> codes;
 
         Approach(Sign sign) {
-            fraction = sign.best.fraction;
-            forward = sign.best.forward;
-            codes = sign.codes;
+            this(sign.best.fraction, sign.best.forward, sign.codes);
+        }
+
+        Approach(double fraction, boolean forward, List<String> codes) {
+            this.fraction = fraction;
+            this.forward = forward;
+            this.codes = codes;
         }
     }
 

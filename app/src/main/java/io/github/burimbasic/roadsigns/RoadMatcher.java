@@ -277,7 +277,8 @@ public final class RoadMatcher {
         PointApproaches(List<Segment> segments) { this.segments = segments; }
 
         List<PointSignDisplay.Point> ahead(Segment current, boolean forward, double distance, double limit) {
-            for (int step = 0; step < 40 && distance <= limit; step++) {
+            List<PointSignDisplay.Point> target = new ArrayList<>();
+            for (int step = 0; step < 40 && distance <= limit && target.size() < 24; step++) {
                 List<String> signs = forward ? current.forwardPoints : current.backwardPoints;
                 if (!signs.isEmpty()) {
                     double y = forward ? current.latB : current.latA;
@@ -285,9 +286,7 @@ public final class RoadMatcher {
                     double east = longitudeDelta(x, forward ? current.lonA : current.lonB) * Math.cos(Math.toRadians(y));
                     double north = y - (forward ? current.latA : current.latB);
                     double norm = Math.hypot(east, north);
-                    List<PointSignDisplay.Point> target = new ArrayList<>(signs.size());
                     for (String code : signs) target.add(new PointSignDisplay.Point(code, y, x, east / norm, north / norm));
-                    return target;
                 }
                 if (exits == null) {
                     exits = new HashMap<>();
@@ -306,7 +305,7 @@ public final class RoadMatcher {
                     if (s == current) continue;
                     boolean start = s.latA == lat && s.lonA == lon;
                     if (!straight(current, forward, s, start)) continue;
-                    if (next != null) return Collections.emptyList();
+                    if (next != null) return target;
                     next = s;
                     nextForward = start;
                 }
@@ -315,7 +314,7 @@ public final class RoadMatcher {
                 current = next;
                 forward = nextForward;
             }
-            return Collections.emptyList();
+            return target;
         }
 
         private void index(double lat, double lon, Segment segment) {

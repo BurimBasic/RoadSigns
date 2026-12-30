@@ -66,6 +66,7 @@ public final class OverlayService extends Service implements LocationListener {
     private ToneGenerator chime;
     private long limitFixTime = -1;
     private int confirmedLimit;
+    private boolean heldToll;
     private List<String> heldSigns = java.util.Collections.emptyList();
     private final Runnable tick = new Runnable() {
         public void run() { render(); handler.postDelayed(this,1000); }
@@ -192,8 +193,9 @@ public final class OverlayService extends Service implements LocationListener {
         if (demo) {
             try {
                 show(displaySigns(RoadRules.SAMPLE, true), true, 50, 0,
-                        prefs.getBoolean(CAMERA_SHOW, true) ? CameraApproach.label(400) : null,
-                        new RoadLabels.Plaque(new RoadLabels.Road("Сосновая улица", "", "residential"), "12"));
+                        prefs.getBoolean(CAMERA_SHOW, true)
+                                && previewUntil - SystemClock.elapsedRealtime() > 2500 ? CameraApproach.label(400) : null,
+                        true, new RoadLabels.Plaque(new RoadLabels.Road("Сосновая улица", "", "residential"), "12"));
             } catch (RuntimeException e) {
                 signStatus("Android blocked the preview (" + e.getClass().getSimpleName() + ")", false);
             }
@@ -330,6 +332,7 @@ public final class OverlayService extends Service implements LocationListener {
                 limitFixTime = fixTime;
             }
             heldSigns = signs;
+            heldToll = rules.tollRoad();
             int first = DriveDisplay.first(prefs.getInt(WARNING_FIRST, DriveDisplay.DEFAULT_FIRST));
             int second = DriveDisplay.second(first, prefs.getInt(WARNING_SECOND, DriveDisplay.DEFAULT_SECOND));
             present(signs, demo, kmh, DriveDisplay.overspeed(kmh, rules.speed, first, second), cameraLabel);
@@ -423,12 +426,14 @@ public final class OverlayService extends Service implements LocationListener {
 
     private void clearHeldSigns() {
         heldSigns = java.util.Collections.emptyList();
+        heldToll = false;
         confirmedLimit = 0;
         limitFixTime = -1;
     }
 
     private void noSign(String reason, boolean driving, boolean active, double kmh, boolean demo) {
         pointSigns.lostApproach(SystemClock.elapsedRealtime());
+        heldToll = false;
         if (active && confirmedLimit > 0 && SystemClock.elapsedRealtime() - limitFixTime <= LIMIT_HOLD_MS) {
             present(java.util.Collections.singletonList("speed=" + confirmedLimit), demo, kmh, 0, null);
             signStatus(reason + " · holding last speed limit", driving);
@@ -448,7 +453,7 @@ public final class OverlayService extends Service implements LocationListener {
             long deadline = pointSigns.nextChange(now);
             if (deadline != Long.MAX_VALUE) handler.postDelayed(signDeadline, Math.max(1, deadline - now));
             show(composeSigns(signs, pointSigns.visible(now)), false, DriveDisplay.shownSpeed(kmh),
-                    warning, camera, roadLabels.current(now));
+                    warning, camera, heldToll, roadLabels.current(now));
         } catch (RuntimeException e) {
             hide();
         }
@@ -491,6 +496,7 @@ public final class OverlayService extends Service implements LocationListener {
         if (!base.isEmpty() && base.get(0).startsWith("speed=")) visible.add(base.get(0));
         List<String> candidates = new java.util.ArrayList<>(points);
         candidates.addAll(base);
+        candidates = RoadRules.preferCrosswalk(candidates);
         java.util.Collections.sort(candidates, (a, b) -> Integer.compare(
                 PointSignDisplay.town(a) ? -1 : RoadRules.priority(a),
                 PointSignDisplay.town(b) ? -1 : RoadRules.priority(b)));
@@ -506,7 +512,7 @@ public final class OverlayService extends Service implements LocationListener {
     }
 
     private void show(List<String> signs, boolean demo, int currentSpeed, int warning, String camera,
-            RoadLabels.Plaque plaque) {
+            boolean toll, RoadLabels.Plaque plaque) {
         int speed = prefs.getBoolean(SHOW_SPEED, false) ? currentSpeed : -1;
         boolean weatherEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_WEATHER, true);
         boolean trafficEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_TRAFFIC, true);
@@ -515,7 +521,8 @@ public final class OverlayService extends Service implements LocationListener {
         LiveBadge.ConnectionIcon connection = LiveBadge.connectionIcon(speed >= 0, traffic);
         if (connection == LiveBadge.ConnectionIcon.WIFI) wifi.poll();
         int wifiLevel = wifi.current();
-        boolean badgeSpace = prefs.getBoolean(CAMERA_SHOW, true) || connection != LiveBadge.ConnectionIcon.HIDDEN;
+        boolean badgeSpace = toll || prefs.getBoolean(CAMERA_SHOW, true)
+                || connection != LiveBadge.ConnectionIcon.HIDDEN;
         if (signs.isEmpty() && speed < 0 && plaque == null && (view == null || !view.hasTiles())) {
             hide();
             return;
@@ -545,7 +552,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.gravity = Gravity.TOP | Gravity.LEFT;
             layout.x = x;
             layout.y = y;
-            boolean changed = next.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, connection, traffic, wifiLevel, fromLeft, plaque, plaqueWidth);
+            boolean changed = next.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, toll, weather, connection, traffic, wifiLevel, fromLeft, plaque, plaqueWidth);
             windows.addView(next, layout);
             view = next;
             scheduleStripSettled(changed);
@@ -558,7 +565,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.y = y;
             windows.updateViewLayout(view, layout);
         }
-        scheduleStripSettled(view.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, connection, traffic, wifiLevel, fromLeft, plaque, plaqueWidth));
+        scheduleStripSettled(view.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, toll, weather, connection, traffic, wifiLevel, fromLeft, plaque, plaqueWidth));
     }
 
     private void scheduleStripSettled(boolean changed) {

@@ -47,6 +47,9 @@ final class OverpassRoadParser {
         String nodeId = null, relationId = null;
         String from = null, force = null, device = null;
         List<RoadCameras.Marker> cameras = new ArrayList<>();
+        JunctionRestrictions restrictions = new JunctionRestrictions();
+        JunctionRestrictions.Members turn = new JunctionRestrictions.Members();
+        Map<Integer, List<RoadsideSigns.Approach>> wayHumps = new HashMap<>();
         String wayId = "";
         double nodeLat = Double.NaN, nodeLon = Double.NaN;
         Map<String, Integer> signWayCounts = new HashMap<>();
@@ -75,19 +78,29 @@ final class OverpassRoadParser {
                     tags.clear();
                 } else if ("relation".equals(name) && xml.getDepth() == 2) {
                     relationId = xml.getAttributeValue(null, "id");
+                    turn = new JunctionRestrictions.Members();
                     from = force = device = null;
                     centerLat = centerLon = Double.NaN;
                     outer.clear();
                     inner.clear();
                     member = null;
                     tags.clear();
-                } else if (withContext && "member".equals(name) && xml.getDepth() == 3
-                        && "way".equals(xml.getAttributeValue(null, "type"))) {
+                } else if ("member".equals(name) && xml.getDepth() == 3) {
+                    String typeName = xml.getAttributeValue(null, "type");
+                    String ref = xml.getAttributeValue(null, "ref");
                     String role = xml.getAttributeValue(null, "role");
                     member = null;
-                    if ("outer".equals(role) || "inner".equals(role)) {
-                        member = new ArrayList<>();
-                        ("outer".equals(role) ? outer : inner).add(member);
+                    if ("node".equals(typeName)) {
+                        if ("from".equals(role)) from = ref;
+                        if ("force".equals(role)) force = ref;
+                        if ("device".equals(role)) device = ref;
+                    }
+                    if (withContext) {
+                        turn.add(role, typeName, ref);
+                        if ("way".equals(typeName) && ("outer".equals(role) || "inner".equals(role))) {
+                            member = new ArrayList<>();
+                            ("outer".equals(role) ? outer : inner).add(member);
+                        }
                     }
                 } else if (withContext && "nd".equals(name) && xml.getDepth() == 4 && member != null) {
                     if (member.size() >= 20000) throw new AreaLimitException("settlement geometry too large");
@@ -95,14 +108,6 @@ final class OverpassRoadParser {
                 } else if (withContext && "center".equals(name) && xml.getDepth() == 3) {
                     centerLat = coordinate(xml.getAttributeValue(null, "lat"));
                     centerLon = coordinate(xml.getAttributeValue(null, "lon"));
-                } else if ("member".equals(name) && xml.getDepth() == 3
-                        && "node".equals(xml.getAttributeValue(null, "type"))) {
-                    member = null;
-                    String ref = xml.getAttributeValue(null, "ref");
-                    String role = xml.getAttributeValue(null, "role");
-                    if ("from".equals(role)) from = ref;
-                    if ("force".equals(role)) force = ref;
-                    if ("device".equals(role)) device = ref;
                 } else if ("way".equals(name) && xml.getDepth() == 2) {
                     centerLat = centerLon = Double.NaN;
                     wayId = xml.getAttributeValue(null, "id");
@@ -136,6 +141,7 @@ final class OverpassRoadParser {
                 if (withContext) {
                     addAddress(addresses, centerLat, centerLon, tags);
                     if (SettlementAreas.locality(tags)) settlements.add(outer, inner);
+                    if ("restriction".equals(tags.get("type"))) restrictions.add(turn, tags);
                 }
                 if ("enforcement".equals(tags.get("type")) && from != null) {
                     addCamera(cameras, relationId, force != null ? force : device, from, null, true);
@@ -150,6 +156,8 @@ final class OverpassRoadParser {
                 RoadLabels.Road road = withContext ? RoadLabels.Road.from(tags) : null;
                 boolean localityFallback = withContext && OsmLimits.allowsLocalityFallback(tags);
                 RoadRules[] rules = RoadRules.forWay(tags);
+                restrictions.way(wayId, refs, rules[0].speed >= 0, rules[1].speed >= 0);
+                int firstPiece = pieces.size();
                 RoadRules[][] along = OsmLimits.alongWay(rules, tags, refs, signNodes);
                 String corridor = tags.get("ref");
                 if (corridor == null || corridor.isEmpty()) corridor = tags.get("name");
@@ -200,6 +208,9 @@ final class OverpassRoadParser {
                         x = nextX;
                     }
                 }
+                if (withContext && RoadRules.speedHump(tags) && !points.contains(null)) {
+                    addWayHump(wayHumps, pieces, firstPiece, refs, tags, signNodes);
+                }
             }
         }
         if (!root) throw new ResponseException("Missing map response");
@@ -207,6 +218,7 @@ final class OverpassRoadParser {
         List<RoadZones.Edge> context = new ArrayList<>(pieces.size());
         for (Piece piece : pieces) context.add(piece.context);
         int[] zones = RoadZones.resolve(context);
+        restrictions.resolve();
         if (!cameras.isEmpty()) {
             RoadCameras routes = new RoadCameras();
             for (Piece piece : pieces) routes.add(piece.cameraLeg());
@@ -224,9 +236,14 @@ final class OverpassRoadParser {
             if (zone == 0 && p.localityFallback
                     && settlements.containsRoad(p.latA, p.lonA, p.latB, p.lonB)) zone = OsmLimits.URBAN;
             p.applyZone(zone);
-            List<String> f = pointSigns(signNodes, signWayCounts, signArrivals, p.end, p.last, "forward", p.rules[0], p.rules[1]);
-            List<String> b = pointSigns(signNodes, signWayCounts, signArrivals, p.start, p.first, "backward", p.rules[1], p.rules[0]);
-            count += p.write(writer, approaches.get(index), f, b);
+            List<String> f = warnings(signNodes, signWayCounts, signArrivals, restrictions, p, true);
+            List<String> b = warnings(signNodes, signWayCounts, signArrivals, restrictions, p, false);
+            List<RoadsideSigns.Approach> cuts = approaches.get(index);
+            if (wayHumps.containsKey(index)) {
+                cuts = cuts == null ? new ArrayList<>() : new ArrayList<>(cuts);
+                cuts.addAll(wayHumps.get(index));
+            }
+            count += p.write(writer, cuts, f, b);
             if (count > MAX_ROWS) throw new AreaLimitException("too many road segments");
         }
         for (RoadLabels.Address a : addresses) {
@@ -235,6 +252,58 @@ final class OverpassRoadParser {
             writer.newLine();
         }
         return count;
+    }
+
+    private static List<String> warnings(Map<String, Map<String, String>> tags,
+            Map<String, Integer> counts, Map<String, Integer> arrivals,
+            JunctionRestrictions restrictions, Piece piece, boolean forward) {
+        RoadRules rule = piece.rules[forward ? 0 : 1], other = piece.rules[forward ? 1 : 0];
+        if (rule.speed < 0) return Collections.emptyList();
+        String id = forward ? piece.end : piece.start;
+        String direction = forward ? "forward" : "backward";
+        List<String> mapped = pointSigns(tags, counts, arrivals, id,
+                forward ? piece.last : piece.first, direction, rule, other);
+        List<String> physical = RoadRules.physicalWarnings(tags.get(id), direction);
+        List<String> turns = restrictions.signsAt(piece.way, id, forward);
+        if (physical.isEmpty() && turns.isEmpty()) return RoadRules.preferCrosswalk(mapped);
+        List<String> signs = new ArrayList<>(mapped);
+        for (String code : physical) {
+            if (RoadRules.UNKNOWN_RAILWAY_CROSSING.equals(code)
+                    && (signs.contains("RU:1.1") || signs.contains("RU:1.2"))) continue;
+            if (!signs.contains(code)) signs.add(code);
+        }
+        for (String code : turns) {
+            if (!signs.contains(code)) signs.add(code);
+        }
+        return RoadRules.preferCrosswalk(signs);
+    }
+
+    private static void addWayHump(Map<Integer, List<RoadsideSigns.Approach>> cuts, List<Piece> pieces,
+            int first, List<String> refs, Map<String, String> tags, Map<String, Map<String, String>> nodes) {
+        for (String ref : refs) if (nodes.containsKey(ref) && RoadRules.speedHump(nodes.get(ref))) return;
+        double length = 0;
+        for (int i = first; i < pieces.size(); i++) length += pieces.get(i).length();
+        if (length <= 0 || length > 35) return;
+        double distance = length / 2;
+        for (int i = first; i < pieces.size(); i++) {
+            Piece p = pieces.get(i);
+            double part = p.length();
+            if (distance > part) {
+                distance -= part;
+                continue;
+            }
+            // Keep the marker inside the short raised section and avoid zero-length road rows.
+            double fraction = Math.max(.002, Math.min(.998, distance / part));
+            List<RoadsideSigns.Approach> signs = new ArrayList<>(2);
+            if (p.rules[0].speed >= 0 && !"backward".equals(tags.get("direction"))) {
+                signs.add(new RoadsideSigns.Approach(fraction, true, Collections.singletonList("RU:1.17")));
+            }
+            if (p.rules[1].speed >= 0 && !"forward".equals(tags.get("direction"))) {
+                signs.add(new RoadsideSigns.Approach(fraction, false, Collections.singletonList("RU:1.17")));
+            }
+            if (!signs.isEmpty()) cuts.put(i, signs);
+            return;
+        }
     }
 
     private static double[] point(XmlPullParser xml) {
@@ -248,7 +317,8 @@ final class OverpassRoadParser {
         return tags.containsKey("traffic_sign") || tags.containsKey("traffic_sign:forward")
                 || tags.containsKey("traffic_sign:backward")
                 || "speed_camera".equals(highway) || "stop".equals(highway)
-                || "give_way".equals(highway) || "crossing".equals(highway);
+                || "give_way".equals(highway) || "crossing".equals(highway)
+                || "level_crossing".equals(tags.get("railway")) || RoadRules.speedHump(tags);
     }
 
     private static void addAddress(List<RoadLabels.Address> addresses, double lat, double lon,
@@ -365,10 +435,10 @@ final class OverpassRoadParser {
                 for (RoadsideSigns.Approach sign : cut.getValue()) {
                     (sign.forward ? entering : returning).addAll(sign.codes);
                 }
-                row(writer, a, x, z, y, entering, b);
+                row(writer, a, x, z, y, RoadRules.preferCrosswalk(entering), RoadRules.preferCrosswalk(b));
                 a = z; x = y; b = returning;
             }
-            row(writer, a, x, latB, lonB, f, b);
+            row(writer, a, x, latB, lonB, f, RoadRules.preferCrosswalk(b));
             return cuts.size() + 1;
         }
 
@@ -388,6 +458,8 @@ final class OverpassRoadParser {
         private static String cameraFields(CameraApproach camera, double more) {
             return camera == null ? ",0,0" : "," + camera.id + "," + (camera.distance + more);
         }
+
+        double length() { return length(latA, lonA, latB, lonB); }
 
         private static double length(double a, double b, double c, double d) {
             return RoadMatcher.METERS_PER_DEGREE

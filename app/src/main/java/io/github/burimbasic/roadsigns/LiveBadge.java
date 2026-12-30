@@ -8,6 +8,12 @@ final class LiveBadge {
     static final int GREEN = 0xff63cf79, YELLOW = 0xffffce59, RED = 0xffec5459;
 
     enum ConnectionIcon { HIDDEN, TRAFFIC, WIFI }
+    enum LimitIcon { NONE, CAMERA, TOLL }
+
+    static LimitIcon limitIcon(boolean camera, boolean toll, boolean hasSpeedLimit) {
+        if (camera) return LimitIcon.CAMERA;
+        return toll && hasSpeedLimit ? LimitIcon.TOLL : LimitIcon.NONE;
+    }
 
     enum Icon { SUN, MOON, CLOUD, FOG, RAIN, SNOW, STORM }
 

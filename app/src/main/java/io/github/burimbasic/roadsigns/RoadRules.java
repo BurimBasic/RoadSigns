@@ -14,6 +14,9 @@ final class RoadRules {
     final int weightTenths;
     final List<String> mapped;
     private static final String LANES = "carriageway_lanes_";
+    private static final String TOLL = "toll_road";
+    static final String UNKNOWN_RAILWAY_CROSSING = "railway_crossing";
+    private static final String BUMP = "RU:1.17";
 
     RoadRules(int speed, boolean noOvertaking, int weightTenths) {
         this(speed, noOvertaking, weightTenths, Collections.emptyList());
@@ -32,7 +35,7 @@ final class RoadRules {
 
     int signCount() {
         int count = (speed > 0 ? 1 : 0) + (noOvertaking ? 1 : 0) + (weightTenths > 0 ? 1 : 0);
-        for (String code : mapped) if (!code.startsWith(LANES)) count++;
+        for (String code : mapped) if (!internal(code)) count++;
         return count;
     }
 
@@ -43,7 +46,7 @@ final class RoadRules {
 
     List<String> ranked() {
         List<String> signs = new ArrayList<>();
-        for (String code : mapped) if (!code.startsWith(LANES)) signs.add(code);
+        for (String code : mapped) if (!internal(code)) signs.add(code);
         if (speed > 0) {
             for (int i = signs.size() - 1; i >= 0; i--) {
                 if (signs.get(i).startsWith("RU:3.24[")) signs.remove(i);
@@ -52,6 +55,7 @@ final class RoadRules {
         }
         if (noOvertaking && !signs.contains("RU:3.20")) signs.add("overtaking=");
         if (weightTenths > 0) signs.add("weight=" + weightTenths);
+        signs = preferCrosswalk(signs);
         Collections.sort(signs, (a, b) -> Integer.compare(priority(a), priority(b)));
         return signs;
     }
@@ -62,10 +66,33 @@ final class RoadRules {
         if (code.startsWith("city_")) return 2;
         if (code.equals("RU:3.1") || code.equals("no_entry")) return 2;
         if (code.startsWith("speed=") || code.startsWith("RU:3.24[")) return 3;
+        if (isCrosswalk(code) || UNKNOWN_RAILWAY_CROSSING.equals(code)) return 5;
         if (isParking(code)) return 6;
         if (code.startsWith("RU:3.") || code.startsWith("RU:4.") || code.startsWith("weight=") || code.startsWith("overtaking=")) return 4;
         if (code.startsWith("RU:1.") || code.contains("ahead") || code.equals("hazard")) return 5;
         return 6;
+    }
+
+    private static boolean internal(String code) { return TOLL.equals(code) || code.startsWith(LANES); }
+
+    boolean tollRoad() { return mapped.contains(TOLL); }
+
+    static boolean isBump(String code) { return BUMP.equals(code) || "RU:5.20".equals(code); }
+
+    static boolean isCrosswalk(String code) {
+        return "RU:5.19.1".equals(code) || "RU:5.19.2".equals(code);
+    }
+
+    static List<String> preferCrosswalk(List<String> codes) {
+        boolean crosswalk = false, bump = false;
+        for (String code : codes) {
+            crosswalk |= isCrosswalk(code);
+            bump |= isBump(code);
+        }
+        if (!crosswalk || !bump) return codes;
+        List<String> visible = new ArrayList<>();
+        for (String code : codes) if (!isBump(code)) visible.add(code);
+        return visible;
     }
 
     static final String PAID_PARKING = "paid_parking";
@@ -128,7 +155,19 @@ final class RoadRules {
         }
         // Persist this geometry hint alongside rules so existing SQLite cells stay readable.
         if (lanes != null && lanes.matches("[4-9]")) signs.add(0, LANES + lanes);
+        if (tollForCar(tags, direction)) signs.add(0, TOLL);
         return new RoadRules(speed, overtakingCertain && "no".equals(passing), weight, signs);
+    }
+
+    private static boolean tollForCar(Map<String, String> tags, String direction) {
+        for (String mode : new String[]{"motorcar", "motor_vehicle", "vehicle", ""}) {
+            String key = mode.isEmpty() ? "toll" : "toll:" + mode;
+            if (tags.containsKey(key + ":conditional")
+                    || tags.containsKey(key + ":" + direction + ":conditional")) return false;
+            String value = directional(tags, key, direction);
+            if (value != null) return "yes".equals(value);
+        }
+        return false;
     }
 
     double carriagewayRadius() {
@@ -228,6 +267,33 @@ final class RoadRules {
             return Collections.emptyList();
         }
         return pointCodes(tags);
+    }
+
+    static List<String> physicalWarnings(Map<String, String> tags, String direction) {
+        if (tags == null) return Collections.emptyList();
+        String applies = tags.get("direction");
+        if (("forward".equals(applies) || "backward".equals(applies)) && !direction.equals(applies)) {
+            return Collections.emptyList();
+        }
+        List<String> signs = new ArrayList<>(2);
+        if (speedHump(tags)) signs.add(BUMP);
+        if ("level_crossing".equals(tags.get("railway"))) {
+            String barrier = tags.get("crossing:barrier");
+            if ("no".equals(barrier) || "uncontrolled".equals(tags.get("level_crossing"))) signs.add("RU:1.2");
+            else if ("yes".equals(barrier) || "full".equals(barrier) || "half".equals(barrier)
+                    || "double_half".equals(barrier) || "automatic_barrier".equals(tags.get("level_crossing"))) signs.add("RU:1.1");
+            else signs.add(UNKNOWN_RAILWAY_CROSSING);
+        }
+        return signs;
+    }
+
+    static boolean speedHump(Map<String, String> tags) {
+        String types = tags.get("traffic_calming");
+        if (types == null) return false;
+        for (String value : types.split(";")) {
+            if ("bump".equals(value) || "hump".equals(value) || "table".equals(value) || "cushion".equals(value)) return true;
+        }
+        return false;
     }
 
     static String directionTag(Map<String, String> tags) {
