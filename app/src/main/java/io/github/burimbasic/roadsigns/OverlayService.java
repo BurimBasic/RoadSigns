@@ -54,6 +54,7 @@ public final class OverlayService extends Service implements LocationListener {
     private final DriveDisplay driveDisplay = new DriveDisplay();
     private final RoadTrace roadTrace = new RoadTrace();
     private final PointSignDisplay pointSigns = new PointSignDisplay();
+    private final RoadLabels.Tracker roadLabels = new RoadLabels.Tracker();
     private final Runnable signDeadline = this::render;
     private final Runnable stripSettled = this::render;
     private boolean traceAuto;
@@ -168,7 +169,8 @@ public final class OverlayService extends Service implements LocationListener {
         if (demo) {
             try {
                 show(displaySigns(RoadRules.SAMPLE, true), true, 50, 0,
-                        prefs.getBoolean(CAMERA_SHOW, true) ? CameraApproach.label(400) : null);
+                        prefs.getBoolean(CAMERA_SHOW, true) ? CameraApproach.label(400) : null,
+                        new RoadLabels.Plaque(new RoadLabels.Road("Сосновая улица", "", "residential"), "12"));
             } catch (RuntimeException e) {
                 signStatus("Android blocked the preview (" + e.getClass().getSimpleName() + ")", false);
             }
@@ -200,6 +202,7 @@ public final class OverlayService extends Service implements LocationListener {
             stopAnchor = null;
             lastMovingHeading = Double.NaN;
             pointSigns.reset();
+            roadLabels.reset();
             handler.removeCallbacks(signDeadline);
             roadTrace.reset();
             clearHeldSigns();
@@ -260,6 +263,7 @@ public final class OverlayService extends Service implements LocationListener {
                 traceAuto = useCache;
                 RoadMatcher.Match match = roadTrace.update(fix, fixTime, segments, maxAccuracy);
                 rules = match.baseRules;
+                updateRoadLabels(match, fix, fixTime, useCache);
                 List<PointSignDisplay.Point> upcoming = match.points;
                 if (kmh >= 30 || !match.nearRightCurb) {
                     upcoming = new java.util.ArrayList<>(upcoming);
@@ -322,9 +326,10 @@ public final class OverlayService extends Service implements LocationListener {
                     ? online.cachedNearby(fix.getLatitude(), fix.getLongitude())
                     : roads.nearby(fix.getLatitude(), fix.getLongitude());
             if (segments == null) return;
-            RoadMatcher.Match atCurb = RoadMatcher.atCurb(new SignMatcher.Fix(
-                    fix.getLatitude(), fix.getLongitude(), lastMovingHeading, kmh / 3.6, fix.getAccuracy(), age),
-                    segments, maxAccuracy(prefs));
+            SignMatcher.Fix position = new SignMatcher.Fix(fix.getLatitude(), fix.getLongitude(), lastMovingHeading,
+                    kmh / 3.6, fix.getAccuracy(), age);
+            RoadMatcher.Match atCurb = RoadMatcher.atCurb(position, segments, maxAccuracy(prefs));
+            updateRoadLabels(atCurb, position, fix.getElapsedRealtimeNanos() / 1000000, useCache);
             List<String> revised = new java.util.ArrayList<>(heldSigns);
             for (int i = revised.size() - 1; i >= 0; i--) {
                 if (RoadRules.isParking(revised.get(i))) revised.remove(i);
@@ -336,6 +341,21 @@ public final class OverlayService extends Service implements LocationListener {
         } catch (RuntimeException e) {
             android.util.Log.w("RoadSigns", "Could not read curb restrictions", e);
         }
+    }
+
+    private void updateRoadLabels(RoadMatcher.Match match, SignMatcher.Fix fix, long fixTime, boolean useCache) {
+        RoadMatcher.Candidate path = match.carriageway;
+        if (path == null) {
+            roadLabels.accept(null, "", fixTime);
+            return;
+        }
+        RoadLabels.Road road = path.segment.road;
+        List<RoadLabels.Address> addresses = java.util.Collections.emptyList();
+        if (fix.accuracy <= 8 && !road.name.isEmpty() && !road.motorway()) {
+            addresses = useCache ? online.cachedAddresses(fix.lat, fix.lon, road.name)
+                    : roads.nearbyAddresses(fix.lat, fix.lon, road.name);
+        }
+        roadLabels.accept(road, RoadLabels.houseOnRight(path, fix, addresses), fixTime);
     }
 
     private String cameraLabel(CameraApproach ahead, boolean demo) {
@@ -404,7 +424,8 @@ public final class OverlayService extends Service implements LocationListener {
             handler.removeCallbacks(signDeadline);
             long deadline = pointSigns.nextChange(now);
             if (deadline != Long.MAX_VALUE) handler.postDelayed(signDeadline, Math.max(1, deadline - now));
-            show(composeSigns(signs, pointSigns.visible(now)), false, DriveDisplay.shownSpeed(kmh), warning, camera);
+            show(composeSigns(signs, pointSigns.visible(now)), false, DriveDisplay.shownSpeed(kmh),
+                    warning, camera, roadLabels.current(now));
         } catch (RuntimeException e) {
             hide();
         }
@@ -461,14 +482,15 @@ public final class OverlayService extends Service implements LocationListener {
         return visible.isEmpty() ? base : visible;
     }
 
-    private void show(List<String> signs, boolean demo, int currentSpeed, int warning, String camera) {
+    private void show(List<String> signs, boolean demo, int currentSpeed, int warning, String camera,
+            RoadLabels.Plaque plaque) {
         int speed = prefs.getBoolean(SHOW_SPEED, false) ? currentSpeed : -1;
         boolean weatherEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_WEATHER, true);
         boolean trafficEnabled = speed >= 0 && prefs.getBoolean(LiveConditions.SHOW_TRAFFIC, true);
         LiveBadge.Weather weather = weatherEnabled ? (demo ? new LiveBadge.Weather(-3, 73, true) : conditions.weather()) : null;
         int traffic = trafficEnabled ? (demo ? 6 : conditions.level()) : LiveBadge.NO_TRAFFIC;
         boolean badgeSpace = prefs.getBoolean(CAMERA_SHOW, true) || weatherEnabled || trafficEnabled;
-        if (signs.isEmpty() && speed < 0 && (view == null || !view.hasTiles())) {
+        if (signs.isEmpty() && speed < 0 && plaque == null && (view == null || !view.hasTiles())) {
             hide();
             return;
         }
@@ -476,12 +498,13 @@ public final class OverlayService extends Service implements LocationListener {
         android.graphics.Point screen = new android.graphics.Point();
         windows.getDefaultDisplay().getSize(screen);
         while (size > 1 && (SignView.stripWidth(size, signs, speed >= 0) > screen.x
-                || SignView.stripHeight(size, badgeSpace) > screen.y)) {
+                || SignView.stripHeight(size, badgeSpace, plaque != null) > screen.y)) {
             size--;
         }
         int width = SignView.stripWidth(size, signs, speed >= 0);
+        width = Math.min(screen.x, Math.max(width, SignView.plaqueWidth(size, plaque)));
         if (view != null) width = Math.min(screen.x, Math.max(width, view.transitionWidth(size)));
-        int height = SignView.stripHeight(size, badgeSpace);
+        int height = SignView.stripHeight(size, badgeSpace, plaque != null);
         int horizontal = Math.max(0, Math.min(100, prefs.getInt("x", 100)));
         boolean fromLeft = horizontal < 50;
         int x = Math.max(0, screen.x - width) * horizontal / 100;
@@ -496,7 +519,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.gravity = Gravity.TOP | Gravity.LEFT;
             layout.x = x;
             layout.y = y;
-            boolean changed = next.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic, fromLeft);
+            boolean changed = next.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic, fromLeft, plaque);
             windows.addView(next, layout);
             view = next;
             scheduleStripSettled(changed);
@@ -509,7 +532,7 @@ public final class OverlayService extends Service implements LocationListener {
             layout.y = y;
             windows.updateViewLayout(view, layout);
         }
-        scheduleStripSettled(view.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic, fromLeft));
+        scheduleStripSettled(view.showSigns(signs, size, demo, speed, warning, badgeSpace, camera, weather, traffic, fromLeft, plaque));
     }
 
     private void scheduleStripSettled(boolean changed) {

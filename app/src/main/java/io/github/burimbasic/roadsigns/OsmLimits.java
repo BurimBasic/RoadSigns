@@ -90,6 +90,12 @@ final class OsmLimits {
         return false;
     }
 
+    static boolean allowsLocalityFallback(Map<String, String> tags) {
+        String road = tags.get("highway");
+        return road != null && !road.startsWith("motorway") && !"yes".equals(tags.get("motorroad"))
+                && !"track".equals(road) && !"road".equals(road);
+    }
+
     static int defaultLimit(int zone, Map<String, String> tags) {
         if (zone == URBAN) return zoneLimit("RU:urban", tags);
         if (zone == RURAL) return zoneLimit("RU:rural", tags);

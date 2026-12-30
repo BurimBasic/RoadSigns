@@ -18,6 +18,7 @@ public final class RoadMatcher {
         final RoadRules forward, backward;
         final List<String> forwardPoints, backwardPoints;
         final CameraApproach forwardCamera, backwardCamera;
+        final RoadLabels.Road road;
 
         public Segment(double latA, double lonA, double latB, double lonB, int forward, int backward) {
             this(latA, lonA, latB, lonB, new RoadRules(forward, false, 0), new RoadRules(backward, false, 0));
@@ -35,6 +36,13 @@ public final class RoadMatcher {
         Segment(double latA, double lonA, double latB, double lonB, RoadRules forward, RoadRules backward,
                 List<String> forwardPoints, List<String> backwardPoints,
                 CameraApproach forwardCamera, CameraApproach backwardCamera) {
+            this(latA, lonA, latB, lonB, forward, backward, forwardPoints, backwardPoints,
+                    forwardCamera, backwardCamera, RoadLabels.Road.EMPTY);
+        }
+
+        Segment(double latA, double lonA, double latB, double lonB, RoadRules forward, RoadRules backward,
+                List<String> forwardPoints, List<String> backwardPoints,
+                CameraApproach forwardCamera, CameraApproach backwardCamera, RoadLabels.Road road) {
             if (!(Math.abs(latA) <= 90 && Math.abs(latB) <= 90 &&
                     Math.abs(lonA) <= 180 && Math.abs(lonB) <= 180 &&
                     Math.abs(latA - latB) <= 0.01 && Math.abs(lonA - lonB) < 180 && (latA != latB || lonA != lonB) &&
@@ -49,6 +57,7 @@ public final class RoadMatcher {
             this.backward = backward;
             this.forwardPoints = forwardPoints;
             this.backwardPoints = backwardPoints;
+            this.road = road;
             this.forwardCamera = forwardCamera;
             this.backwardCamera = backwardCamera;
         }
@@ -74,6 +83,7 @@ public final class RoadMatcher {
         final List<PointSignDisplay.Point> points;
         final CameraApproach camera;
         final boolean nearRightCurb;
+        final Candidate carriageway;
 
         Match(RoadRules rules, String reason) { this(rules, reason, null); }
 
@@ -87,6 +97,12 @@ public final class RoadMatcher {
 
         Match(RoadRules rules, String reason, CameraApproach camera, boolean nearRightCurb,
                 List<PointSignDisplay.Point> points) {
+            this(rules, reason, camera, nearRightCurb, points, null);
+        }
+
+        Match(RoadRules rules, String reason, CameraApproach camera, boolean nearRightCurb,
+                List<PointSignDisplay.Point> points, Candidate carriageway) {
+            this.carriageway = carriageway;
             this.points = points;
             this.baseRules = rules;
             List<String> codes = new ArrayList<>();
@@ -184,18 +200,24 @@ public final class RoadMatcher {
         if (agreed == null) agreed = Collections.emptyList();
         if (!onSegment || common == null) return new Match(RoadRules.NONE, "GPS position and direction did not match a road");
         CameraApproach camera = agreedCamera(cameras, cameraOffsets, nearestApproach + Math.max(5, accuracy));
-        if (speedConflict && !common.hasSigns() && agreed.isEmpty()) {
-            return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits", camera);
-        }
-        if (!common.hasSigns() && agreed.isEmpty()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map", camera);
+        String reason = common.hasSigns() || !agreed.isEmpty() ? null : speedConflict
+                ? "Nearby roads have different or unknown limits" : "Matched road has no supported signs in the map";
+        Candidate carriageway = null;
+        RoadLabels.Road road = null;
+        boolean ambiguousRoad = false;
         boolean curb = accuracy <= 4;
         for (Candidate candidate : candidates) {
             if (candidate.onRoad() && candidate.offset <= nearestApproach + 3) {
+                RoadLabels.Road current = candidate.segment.road;
+                if (road == null) road = current;
+                else if (!road.same(current)) ambiguousRoad = true;
+                if (carriageway == null || candidate.offset < carriageway.offset) carriageway = candidate;
                 double lateral = candidate.right;
                 if (lateral < Math.max(2.5, accuracy) || lateral > 9) curb = false;
             }
         }
-        return new Match(common, null, camera, curb, agreed);
+        return new Match(common, reason, camera, curb, agreed,
+                ambiguousRoad || road == null || road.label().isEmpty() ? null : carriageway);
     }
 
     static final class Candidate {

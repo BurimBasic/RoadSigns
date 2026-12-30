@@ -63,7 +63,7 @@ final class PointSignDisplay {
     private long townUntil;
     private long lastFixTime = -1;
 
-    static double leadMeters(double speed) { return Math.max(0, speed * 3); }
+    static double leadMeters(double speed) { return Math.max(0, speed * 6); }
     static boolean town(String code) { return code.startsWith("city_begin") || code.startsWith("city_end"); }
     static boolean namedTown(String code) { return code.startsWith("city_begin:") || code.startsWith("city_end:"); }
 

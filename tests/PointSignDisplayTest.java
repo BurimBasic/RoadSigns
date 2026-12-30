@@ -21,7 +21,7 @@ public final class PointSignDisplayTest {
     public static void main(String[] args) {
         PointSignDisplay state = new PointSignDisplay();
         List<PointSignDisplay.Point> crossing = Collections.singletonList(point("RU:5.19.1", 0));
-        expect(PointSignDisplay.leadMeters(10) == 30, "three seconds at 36 km/h");
+        expect(PointSignDisplay.leadMeters(10) == 60, "six seconds at 36 km/h");
         state.update(crossing, fix(-30, 10), 1000, 1000);
         state.update(Collections.emptyList(), fix(-2, 0), 4000, 4000);
         state.update(Collections.emptyList(), fix(-2, 0), 9500, 9500);

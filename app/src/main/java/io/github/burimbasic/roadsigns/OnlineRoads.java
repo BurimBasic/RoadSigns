@@ -119,6 +119,12 @@ final class OnlineRoads {
         }
     }
 
+    List<RoadLabels.Address> cachedAddresses(double lat, double lon, String street) {
+        synchronized (RoadCache.LOCK) {
+            return current == null ? java.util.Collections.emptyList() : current.nearbyAddresses(lat, lon, street);
+        }
+    }
+
     void close() {
         synchronized (RoadCache.LOCK) {
             if (current != null) {
@@ -400,9 +406,9 @@ final class OnlineRoads {
             RoadHttps.configure(app, connection);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(15000);
-            connection.setReadTimeout(25000);
+            connection.setReadTimeout(38000);
             connection.setRequestProperty("Accept-Encoding", "gzip");
-            connection.setRequestProperty("User-Agent", "RoadSigns/0.6.9 (+https://github.com/BurimBasic/RoadSigns)");
+            connection.setRequestProperty("User-Agent", "RoadSigns/0.7.0 (+https://github.com/BurimBasic/RoadSigns)");
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(body.length);
@@ -432,7 +438,7 @@ final class OnlineRoads {
                          "expanded map XML exceeds 32 MiB", null) : null;
                  BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(new BoundedCsv(new FileOutputStream(attempt.file)), "UTF-8"))) {
                 try {
-                    OverpassRoadParser.parse(Xml.newPullParser(), expanded == null ? wire : expanded, writer);
+                    OverpassRoadParser.parse(Xml.newPullParser(), expanded == null ? wire : expanded, writer, true);
                 } catch (OverpassRoadParser.AreaLimitException e) {
                     throw new MapFailure(e.getMessage(), e);
                 } catch (OverpassRoadParser.ResponseException e) {

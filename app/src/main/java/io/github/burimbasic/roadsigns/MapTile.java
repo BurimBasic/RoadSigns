@@ -151,7 +151,10 @@ final class MapTile {
 
     String query() {
         String bounds = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", south, west, north, east);
-        return "[out:xml][timeout:20][maxsize:33554432];way[highway~\"^(motorway|trunk|primary|"
+        String center = String.format(Locale.US, "%.6f,%.6f", centerLat, centerLon);
+        String locality = "[\"place\"~\"^(city|town|village|hamlet)$\"][\"addr:country\"=\"RU\"]";
+        String address = "[\"addr:housenumber\"][\"addr:street\"](" + bounds + ");";
+        return "[out:xml][timeout:30][maxsize:67108864];way[highway~\"^(motorway|trunk|primary|"
                 + "secondary|tertiary)(_link)?$|^(unclassified|residential|living_street|service|road|track)$\"]"
                 + "(" + bounds + ")->.roads;"
                 + "(node[traffic_sign](" + bounds + ");node[highway=speed_camera](" + bounds + ");"
@@ -159,6 +162,10 @@ final class MapTile {
                 + "node[\"traffic_sign:backward\"](" + bounds + ");"
                 + "node(w.roads)[highway~\"^(stop|give_way|crossing)$\"](" + bounds + "););out body;"
                 + "rel[type=enforcement][enforcement~\"^(maxspeed|traffic_signals|red_light)$\"](" + bounds + ");out body;"
+                + "is_in(" + center + ")->.inside;"
+                + "(rel" + locality + "(" + bounds + ");way" + locality + "(" + bounds + ");"
+                + "rel(pivot.inside)" + locality + ";way(pivot.inside)" + locality + ";);out geom;"
+                + "(node" + address + "way" + address + "rel" + address + ");out center;"
                 + ".roads out geom(" + bounds + ");";
     }
 }

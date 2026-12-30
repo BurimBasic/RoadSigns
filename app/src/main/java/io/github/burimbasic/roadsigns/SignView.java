@@ -30,8 +30,17 @@ final class SignView extends View {
         return PointSignDisplay.namedTown(code) ? (size * 3 + 1) / 2 : size;
     }
 
-    static int stripHeight(int size, boolean badgeSpace) {
-        return size + (badgeSpace ? badgeBand(size) : 0);
+    static int stripHeight(int size, boolean badgeSpace, boolean plaque) {
+        return size + (badgeSpace ? badgeBand(size) : 0) + (plaque ? plaqueHeight(size) + gap(size) : 0);
+    }
+
+    private static int plaqueHeight(int size) { return Math.max(16, size * 32 / 100); }
+
+    static int plaqueWidth(int size, RoadLabels.Plaque plaque) {
+        if (plaque == null) return 0;
+        int height = plaqueHeight(size);
+        int street = Math.max(height * 2, Math.min(height * 11, height * (plaque.road.label().length() + 2) / 3));
+        return street + (plaque.number.isEmpty() ? 0 : height + gap(size) / 2);
     }
 
     private static int badgeBand(int size) { return Math.max(15, size * 43 / 100); }
@@ -68,6 +77,7 @@ final class SignView extends View {
     private LiveBadge.Weather weather;
     private int traffic;
     private long warningSince;
+    private RoadLabels.Plaque plaque;
 
     SignView(Context context) {
         super(context);
@@ -76,7 +86,8 @@ final class SignView extends View {
     }
 
     boolean showSigns(List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera,
-            LiveBadge.Weather weather, int traffic, boolean fromLeft) {
+            LiveBadge.Weather weather, int traffic, boolean fromLeft, RoadLabels.Plaque plaque) {
+        this.plaque = plaque;
         boolean rearrange = this.size != size || this.fromLeft != fromLeft
                 || (this.speed >= 0) != (speed >= 0) || !this.signs.equals(signs);
         if (rearrange) updateStrip(signs, size, speed >= 0, fromLeft);
@@ -208,6 +219,7 @@ final class SignView extends View {
             if (tiles.get(i).end == 0) tiles.remove(i);
         }
         if (camera != null && top > 0) drawCamera(canvas, limitCenter, top);
+        if (plaque != null) drawRoadPlaque(canvas, top + size + gap(size));
         if (blinkingSign && half != 0) postInvalidateDelayed(half - phase % half);
         if (preview) {
             paint.setColor(0xfff5dd9f);
@@ -218,6 +230,39 @@ final class SignView extends View {
                     mid + labelWidth / 2, top + size, paint);
             drawText(canvas, "TEST", mid, top + size - labelHeight / 2, labelHeight * .82f);
         }
+    }
+
+    private void drawRoadPlaque(Canvas canvas, float top) {
+        float height = plaqueHeight(size);
+        float width = Math.min(getWidth(), plaqueWidth(size, plaque));
+        float left = fromLeft ? 0 : getWidth() - width;
+        float number = plaque.number.isEmpty() || width < height * 2 ? 0 : height;
+        float street = width - number - (number > 0 ? gap(size) / 2 : 0);
+        drawPlaque(canvas, plaque.road.label(), left, top, street, height,
+                plaque.road.motorway() ? 0xff197044 : 0xff1a4b83);
+        if (number > 0) drawPlaque(canvas, plaque.number, left + width - number, top, number, height, 0xff1a4b83);
+    }
+
+    private void drawPlaque(Canvas canvas, String label, float x, float y, float width, float height, int color) {
+        bounds.set(x, y, x + width, y + height);
+        paint.setColor(Color.WHITE);
+        canvas.drawRoundRect(bounds, 3, 3, paint);
+        bounds.inset(1, 1);
+        paint.setColor(color);
+        canvas.drawRoundRect(bounds, 2, 2, paint);
+        paint.setColor(Color.WHITE);
+        paint.setTypeface(type);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setTextSize(height * .66f);
+        float available = width - Math.max(4, height * .32f);
+        if (available < 1) return;
+        float measured = paint.measureText(label);
+        if (measured > available) paint.setTextSize(Math.max(height * .42f, paint.getTextSize() * available / measured));
+        if (paint.measureText(label) > available) {
+            int length = paint.breakText(label, true, Math.max(0, available - paint.measureText("…")), null);
+            label = label.substring(0, length) + "…";
+        }
+        canvas.drawText(label, x + width / 2, y + height / 2 - (paint.ascent() + paint.descent()) / 2, paint);
     }
 
     private float cameraPosition(long now) {

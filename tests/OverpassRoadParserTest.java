@@ -67,8 +67,49 @@ public final class OverpassRoadParserTest {
         return xml.append("</osm>").toString();
     }
 
+    private static void labelsAndLocality() throws Exception {
+        String polygon = "<relation id='1'><member type='way' role='outer'>"
+                + "<nd lat='55.700' lon='37.56'/><nd lat='55.710' lon='37.56'/><nd lat='55.710' lon='37.58'/></member>"
+                + "<member type='way' role='outer'>"
+                + "<nd lat='55.700' lon='37.56'/><nd lat='55.700' lon='37.58'/><nd lat='55.710' lon='37.58'/></member>"
+                + "<tag k='place' v='city'/><tag k='addr:country' v='RU'/></relation>";
+        String house = "<way id='90'><center lat='55.7015' lon='37.5702'/>"
+                + "<tag k='addr:street' v='ул. Сосновая'/><tag k='addr:housenumber' v='12А'/></way>";
+        String input = "<osm>" + polygon + house + street(101, 1, 2, "Сосновая улица", "")
+                + street(102, 3, 4, "Сосновая улица", "<tag k='maxspeed:forward' v='40'/>")
+                + street(103, 11, 12, "Outside", "") + "</osm>";
+        StringWriter result = new StringWriter();
+        try (BufferedWriter out = new BufferedWriter(result)) {
+            int count = OverpassRoadParser.parse(new KXmlParser(),
+                    new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out, true);
+            if (count != 3) throw new AssertionError("An address was treated as a road");
+        }
+        String[] rows = result.toString().split("\n");
+        if (!rows[1].contains(",60,60,") || !rows[2].contains(",40,60,") || !rows[3].contains(",0,0,"))
+            throw new AssertionError("Locality zone escaped its boundary or overwrote a directional limit");
+        if (!"Сосновая улица".equals(RoadLabels.decode(rows[1].split(",", -1)[18]))
+                || !rows[4].equals("address,55.7015,37.5702," + RoadLabels.encode("улица:сосновая")
+                    + "," + RoadLabels.encode("12А"))) throw new AssertionError("Road name or address lost");
+
+        RoadLabels.Road road = new RoadLabels.Road("Сосновая улица", "", "residential");
+        RoadMatcher.Segment segment = new RoadMatcher.Segment(55.701, 37.57, 55.702, 37.57,
+                RoadRules.NONE, RoadRules.NONE, java.util.Collections.emptyList(), java.util.Collections.emptyList(),
+                null, null, road);
+        java.util.List<RoadMatcher.Segment> segments = java.util.Collections.singletonList(segment);
+        java.util.List<RoadLabels.Address> addresses = java.util.Arrays.asList(
+                new RoadLabels.Address(55.7015, 37.5702, "ул. Сосновая", "12А"),
+                new RoadLabels.Address(55.7015, 37.5698, "ул. Сосновая", "13"),
+                new RoadLabels.Address(55.7015, 37.5701, "Другая улица", "2"));
+        SignMatcher.Fix north = new SignMatcher.Fix(55.7015, 37.57, 0, 10, 2, 0);
+        SignMatcher.Fix south = new SignMatcher.Fix(55.7015, 37.57, 180, 10, 2, 0);
+        if (!"12А".equals(RoadLabels.houseOnRight(RoadMatcher.match(north, segments).carriageway, north, addresses))
+                || !"13".equals(RoadLabels.houseOnRight(RoadMatcher.match(south, segments).carriageway, south, addresses)))
+            throw new AssertionError("A house was chosen from the wrong side of travel");
+    }
+
     public static void main(String[] args) throws Exception {
         zoneAndCrossing();
+        labelsAndLocality();
         if (parse(roads(68835)) != 68835) throw new AssertionError("Dense cell lost segments");
         try {
             parse(roads(OverpassRoadParser.MAX_ROWS + 1));

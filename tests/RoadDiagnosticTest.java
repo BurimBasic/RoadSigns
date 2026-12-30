@@ -52,7 +52,7 @@ public final class RoadDiagnosticTest {
         if (!RoadMatcher.match(good, Collections.singletonList(approach)).rules.mapped.contains("stop")
                 || RoadMatcher.match(reverse, Collections.singletonList(approach)).rules.hasSigns())
             throw new AssertionError("Point sign shown outside its approach");
-        SignMatcher.Fix early = new SignMatcher.Fix(-.0002, 0, 0, 12, 5, 1000);
+        SignMatcher.Fix early = new SignMatcher.Fix(-.00065, 0, 0, 12, 5, 1000);
         if (RoadMatcher.match(early, Collections.singletonList(approach)).rules.hasSigns())
             throw new AssertionError("Point sign was displayed before the warning distance");
         tags.clear();

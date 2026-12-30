@@ -13,6 +13,7 @@ import java.util.Map;
 
 final class OverpassRoadParser {
     static final int MAX_ROWS = 120000;
+    static final int MAX_ADDRESSES = 25000;
 
     static final class AreaLimitException extends IOException {
         AreaLimitException(String message) { super(message); }
@@ -26,12 +27,19 @@ final class OverpassRoadParser {
 
     static int parse(XmlPullParser xml, InputStream input, BufferedWriter writer)
             throws IOException, XmlPullParserException {
+        return parse(xml, input, writer, false);
+    }
+
+    static int parse(XmlPullParser xml, InputStream input, BufferedWriter writer, boolean withContext)
+            throws IOException, XmlPullParserException {
         // Older KXml parsers can reject a setFeature call even when disabled.
         if (xml.getFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL)) {
             xml.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false);
         }
         xml.setInput(input, null);
-        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh,forward_no_overtaking,backward_no_overtaking,forward_weight_tenths,backward_weight_tenths,forward_signs,backward_signs,forward_points,backward_points,forward_camera,forward_camera_m,backward_camera,backward_camera_m\n");
+        writer.write("lat_a,lon_a,lat_b,lon_b,forward_kmh,backward_kmh,forward_no_overtaking,backward_no_overtaking,forward_weight_tenths,backward_weight_tenths,forward_signs,backward_signs,forward_points,backward_points,forward_camera,forward_camera_m,backward_camera,backward_camera_m");
+        if (withContext) writer.write(",road_name,road_ref,road_type");
+        writer.newLine();
         List<double[]> points = new ArrayList<>();
         Map<String, String> tags = new HashMap<>();
         Map<String, Map<String, String>> signNodes = new HashMap<>();
@@ -46,6 +54,11 @@ final class OverpassRoadParser {
         RoadsideSigns roadside = new RoadsideSigns();
         boolean root = false, complete = false;
         int count = 0;
+        SettlementAreas settlements = new SettlementAreas();
+        List<RoadLabels.Address> addresses = new ArrayList<>();
+        List<List<double[]>> outer = new ArrayList<>(), inner = new ArrayList<>();
+        List<double[]> member = null;
+        double centerLat = Double.NaN, centerLon = Double.NaN;
         for (int type = xml.nextToken(); type != XmlPullParser.END_DOCUMENT; type = xml.nextToken()) {
             if (type == XmlPullParser.DOCDECL) throw new ResponseException("Unexpected XML doctype");
             String name = xml.getName();
@@ -63,15 +76,35 @@ final class OverpassRoadParser {
                 } else if ("relation".equals(name) && xml.getDepth() == 2) {
                     relationId = xml.getAttributeValue(null, "id");
                     from = force = device = null;
+                    centerLat = centerLon = Double.NaN;
+                    outer.clear();
+                    inner.clear();
+                    member = null;
                     tags.clear();
+                } else if (withContext && "member".equals(name) && xml.getDepth() == 3
+                        && "way".equals(xml.getAttributeValue(null, "type"))) {
+                    String role = xml.getAttributeValue(null, "role");
+                    member = null;
+                    if ("outer".equals(role) || "inner".equals(role)) {
+                        member = new ArrayList<>();
+                        ("outer".equals(role) ? outer : inner).add(member);
+                    }
+                } else if (withContext && "nd".equals(name) && xml.getDepth() == 4 && member != null) {
+                    if (member.size() >= 20000) throw new AreaLimitException("settlement geometry too large");
+                    member.add(point(xml));
+                } else if (withContext && "center".equals(name) && xml.getDepth() == 3) {
+                    centerLat = coordinate(xml.getAttributeValue(null, "lat"));
+                    centerLon = coordinate(xml.getAttributeValue(null, "lon"));
                 } else if ("member".equals(name) && xml.getDepth() == 3
                         && "node".equals(xml.getAttributeValue(null, "type"))) {
+                    member = null;
                     String ref = xml.getAttributeValue(null, "ref");
                     String role = xml.getAttributeValue(null, "role");
                     if ("from".equals(role)) from = ref;
                     if ("force".equals(role)) force = ref;
                     if ("device".equals(role)) device = ref;
                 } else if ("way".equals(name) && xml.getDepth() == 2) {
+                    centerLat = centerLon = Double.NaN;
                     wayId = xml.getAttributeValue(null, "id");
                     if (wayId == null) wayId = Long.toString(pieces.size());
                     points.clear();
@@ -90,7 +123,8 @@ final class OverpassRoadParser {
             } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 1 && "osm".equals(name)) {
                 complete = true;
             } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "node".equals(name)) {
-                if (nodeId != null && !tags.isEmpty()) {
+                if (withContext) addAddress(addresses, nodeLat, nodeLon, tags);
+                if (nodeId != null && !tags.isEmpty() && (!withContext || isRoadside(tags))) {
                     if (signNodes.size() >= 20000) throw new AreaLimitException("too many mapped signs");
                     signNodes.put(nodeId, new HashMap<>(tags));
                     roadside.add(nodeId, nodeLat, nodeLon, tags);
@@ -99,11 +133,22 @@ final class OverpassRoadParser {
                     }
                 }
             } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "relation".equals(name)) {
+                if (withContext) {
+                    addAddress(addresses, centerLat, centerLon, tags);
+                    if (SettlementAreas.locality(tags)) settlements.add(outer, inner);
+                }
                 if ("enforcement".equals(tags.get("type")) && from != null) {
                     addCamera(cameras, relationId, force != null ? force : device, from, null, true);
                 }
             } else if (type == XmlPullParser.END_TAG && xml.getDepth() == 2 && "way".equals(name)) {
+                if (withContext) {
+                    addAddress(addresses, centerLat, centerLon, tags);
+                    if (SettlementAreas.locality(tags)) settlements.add(Collections.singletonList(points), Collections.emptyList());
+                    if (!tags.containsKey("highway") || !Double.isNaN(centerLat)) continue;
+                }
                 if ("yes".equals(tags.get("area"))) continue;
+                RoadLabels.Road road = withContext ? RoadLabels.Road.from(tags) : null;
+                boolean localityFallback = withContext && OsmLimits.allowsLocalityFallback(tags);
                 RoadRules[] rules = RoadRules.forWay(tags);
                 RoadRules[][] along = OsmLimits.alongWay(rules, tags, refs, signNodes);
                 String corridor = tags.get("ref");
@@ -150,7 +195,7 @@ final class OverpassRoadParser {
                         pieces.add(new Piece(y, x, nextY, nextX, segmentRules, wayId, corridor,
                                 j == parts ? end : null, j == 1 ? start : null,
                                 i == points.size() - 1, i == 1, context,
-                                fillForward, fillBackward, urbanLimit, ruralLimit));
+                                fillForward, fillBackward, urbanLimit, ruralLimit, road, localityFallback));
                         y = nextY;
                         x = nextX;
                     }
@@ -175,13 +220,44 @@ final class OverpassRoadParser {
         Map<Integer, List<RoadsideSigns.Approach>> approaches = roadside.finish();
         for (int index = 0; index < pieces.size(); index++) {
             Piece p = pieces.get(index);
-            p.applyZone(zones[index]);
+            int zone = zones[index];
+            if (zone == 0 && p.localityFallback
+                    && settlements.containsRoad(p.latA, p.lonA, p.latB, p.lonB)) zone = OsmLimits.URBAN;
+            p.applyZone(zone);
             List<String> f = pointSigns(signNodes, signWayCounts, signArrivals, p.end, p.last, "forward", p.rules[0], p.rules[1]);
             List<String> b = pointSigns(signNodes, signWayCounts, signArrivals, p.start, p.first, "backward", p.rules[1], p.rules[0]);
             count += p.write(writer, approaches.get(index), f, b);
             if (count > MAX_ROWS) throw new AreaLimitException("too many road segments");
         }
+        for (RoadLabels.Address a : addresses) {
+            writer.write("address," + a.lat + "," + a.lon + "," + RoadLabels.encode(a.street)
+                    + "," + RoadLabels.encode(a.number));
+            writer.newLine();
+        }
         return count;
+    }
+
+    private static double[] point(XmlPullParser xml) {
+        double lat = coordinate(xml.getAttributeValue(null, "lat"));
+        double lon = coordinate(xml.getAttributeValue(null, "lon"));
+        return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? new double[]{lat, lon} : null;
+    }
+
+    private static boolean isRoadside(Map<String, String> tags) {
+        String highway = tags.get("highway");
+        return tags.containsKey("traffic_sign") || tags.containsKey("traffic_sign:forward")
+                || tags.containsKey("traffic_sign:backward")
+                || "speed_camera".equals(highway) || "stop".equals(highway)
+                || "give_way".equals(highway) || "crossing".equals(highway);
+    }
+
+    private static void addAddress(List<RoadLabels.Address> addresses, double lat, double lon,
+            Map<String, String> tags) throws AreaLimitException {
+        if (!tags.containsKey("addr:street") || !tags.containsKey("addr:housenumber")) return;
+        RoadLabels.Address address = new RoadLabels.Address(lat, lon, tags.get("addr:street"), tags.get("addr:housenumber"));
+        if (!address.usable()) return;
+        if (addresses.size() >= MAX_ADDRESSES) throw new AreaLimitException("too many mapped addresses");
+        addresses.add(address);
     }
 
     private static void addCamera(List<RoadCameras.Marker> cameras, String id,
@@ -226,15 +302,19 @@ final class OverpassRoadParser {
         final boolean fillForward, fillBackward;
         final int urbanLimit, ruralLimit;
         final String way, corridor, end, start;
-        final boolean last, first;
+        final boolean last, first, localityFallback;
+        final RoadLabels.Road road;
         RoadCameras.Leg cameraLeg;
 
         Piece(double latA, double lonA, double latB, double lonB, RoadRules[] rules,
               String way, String corridor, String end, String start, boolean last, boolean first,
-              RoadZones.Edge context, boolean fillForward, boolean fillBackward, int urbanLimit, int ruralLimit) {
+              RoadZones.Edge context, boolean fillForward, boolean fillBackward, int urbanLimit, int ruralLimit,
+              RoadLabels.Road road, boolean localityFallback) {
             this.latA = latA; this.lonA = lonA; this.latB = latB; this.lonB = lonB;
             this.rules = rules; this.way = way; this.corridor = corridor; this.end = end; this.start = start; this.last = last; this.first = first;
             this.context = context;
+            this.road = road;
+            this.localityFallback = localityFallback;
             this.fillForward = fillForward;
             this.fillBackward = fillBackward;
             this.urbanLimit = urbanLimit;
@@ -301,6 +381,8 @@ final class OverpassRoadParser {
                     + RoadRules.encoded(f) + "," + RoadRules.encoded(r)
                     + cameraFields(cameraLeg == null ? null : cameraLeg.forwardCamera, length(c, d, latB, lonB))
                     + cameraFields(cameraLeg == null ? null : cameraLeg.backwardCamera, length(a, b, latA, lonA))
+                    + (road == null ? "" : "," + RoadLabels.encode(road.name) + ","
+                            + RoadLabels.encode(road.ref) + "," + RoadLabels.encode(road.type))
                     + "\n");
         }
         private static String cameraFields(CameraApproach camera, double more) {
