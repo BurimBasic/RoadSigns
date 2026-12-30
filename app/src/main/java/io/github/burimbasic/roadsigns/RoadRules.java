@@ -56,7 +56,7 @@ final class RoadRules {
         return signs;
     }
 
-    private static int priority(String code) {
+    static int priority(String code) {
         if (isStop(code)) return 0;
         if (isYield(code)) return 1;
         if (code.startsWith("city_")) return 2;

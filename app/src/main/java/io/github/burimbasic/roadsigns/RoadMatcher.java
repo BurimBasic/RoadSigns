@@ -8,7 +8,6 @@ import java.util.Map;
 
 public final class RoadMatcher {
     static final double METERS_PER_DEGREE = 111195;
-    private static final double MIN_SIGN_LEAD_M = 10;
     private static final double STRAIGHT_COS = Math.cos(Math.toRadians(45));
     private static final double MAX_HEADING_ERROR = 30;
     static final int DEFAULT_ACCURACY_M = 10;
@@ -63,7 +62,7 @@ public final class RoadMatcher {
         }
     }
 
-    private static double longitudeDelta(double lon, double reference) {
+    static double longitudeDelta(double lon, double reference) {
         return (lon - reference + 540) % 360 - 180;
     }
 
@@ -71,6 +70,8 @@ public final class RoadMatcher {
         final int limit;
         final String reason;
         final RoadRules rules;
+        final RoadRules baseRules;
+        final List<PointSignDisplay.Point> points;
         final CameraApproach camera;
         final boolean nearRightCurb;
 
@@ -81,10 +82,19 @@ public final class RoadMatcher {
         }
 
         Match(RoadRules rules, String reason, CameraApproach camera, boolean nearRightCurb) {
+            this(rules, reason, camera, nearRightCurb, Collections.emptyList());
+        }
+
+        Match(RoadRules rules, String reason, CameraApproach camera, boolean nearRightCurb,
+                List<PointSignDisplay.Point> points) {
+            this.points = points;
+            this.baseRules = rules;
+            List<String> codes = new ArrayList<>();
+            for (PointSignDisplay.Point point : points) codes.add(point.code);
             this.nearRightCurb = nearRightCurb;
             this.camera = camera;
             this.limit = rules.speed;
-            this.rules = rules;
+            this.rules = rules.withPoints(codes);
             this.reason = reason;
         }
     }
@@ -126,13 +136,13 @@ public final class RoadMatcher {
 
     static Match matchCandidates(List<Candidate> candidates, SignMatcher.Fix fix, List<Segment> segments) {
         double accuracy = fix.accuracy;
-        double lead = Math.min(60, MIN_SIGN_LEAD_M + fix.speed * 1.2);
+        double lead = PointSignDisplay.leadMeters(fix.speed);
         PointApproaches points = new PointApproaches(segments);
         RoadRules common = null;
         boolean speedConflict = false;
         int firstSpeed = -1;
         boolean onSegment = false;
-        List<List<String>> approaches = new ArrayList<>();
+        List<List<PointSignDisplay.Point>> approaches = new ArrayList<>();
         List<Double> approachDistances = new ArrayList<>();
         double nearestApproach = Double.POSITIVE_INFINITY;
         List<CameraApproach> cameras = new ArrayList<>();
@@ -148,7 +158,7 @@ public final class RoadMatcher {
                 cameraOffsets.add(candidate.offset);
             }
             if (onCandidate) {
-                List<String> signs = points.ahead(segment, candidate.forward, candidate.remaining(), lead);
+                List<PointSignDisplay.Point> signs = points.ahead(segment, candidate.forward, candidate.remaining(), lead);
                 approaches.add(signs);
                 approachDistances.add(candidate.offset);
                 nearestApproach = Math.min(nearestApproach, candidate.offset);
@@ -158,19 +168,26 @@ public final class RoadMatcher {
             common = common == null ? rules : RoadRules.common(common, rules);
             onSegment |= onCandidate;
         }
-        List<String> point = null;
+        List<PointSignDisplay.Point> agreed = null;
         for (int i = 0; i < approaches.size(); i++) {
             if (approachDistances.get(i) > nearestApproach + 3) continue;
-            if (point == null) point = new ArrayList<>(approaches.get(i));
-            else point.retainAll(approaches.get(i));
+            List<PointSignDisplay.Point> next = approaches.get(i);
+            if (agreed == null) agreed = new ArrayList<>(next);
+            else for (int j = agreed.size() - 1; j >= 0; j--) {
+                boolean same = false;
+                for (PointSignDisplay.Point candidate : next) {
+                    if (agreed.get(j).same(candidate)) { same = true; break; }
+                }
+                if (!same) agreed.remove(j);
+            }
         }
-        if (common != null && point != null) common = common.withPoints(point);
+        if (agreed == null) agreed = Collections.emptyList();
         if (!onSegment || common == null) return new Match(RoadRules.NONE, "GPS position and direction did not match a road");
         CameraApproach camera = agreedCamera(cameras, cameraOffsets, nearestApproach + Math.max(5, accuracy));
-        if (speedConflict && !common.hasSigns()) {
+        if (speedConflict && !common.hasSigns() && agreed.isEmpty()) {
             return new Match(RoadRules.NONE, "Nearby roads have different or unknown limits", camera);
         }
-        if (!common.hasSigns()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map", camera);
+        if (!common.hasSigns() && agreed.isEmpty()) return new Match(RoadRules.NONE, "Matched road has no supported signs in the map", camera);
         boolean curb = accuracy <= 4;
         for (Candidate candidate : candidates) {
             if (candidate.onRoad() && candidate.offset <= nearestApproach + 3) {
@@ -178,7 +195,7 @@ public final class RoadMatcher {
                 if (lateral < Math.max(2.5, accuracy) || lateral > 9) curb = false;
             }
         }
-        return new Match(common, null, camera, curb);
+        return new Match(common, null, camera, curb, agreed);
     }
 
     static final class Candidate {
@@ -237,10 +254,19 @@ public final class RoadMatcher {
 
         PointApproaches(List<Segment> segments) { this.segments = segments; }
 
-        List<String> ahead(Segment current, boolean forward, double distance, double limit) {
-            for (int step = 0; step < 12 && distance <= limit; step++) {
+        List<PointSignDisplay.Point> ahead(Segment current, boolean forward, double distance, double limit) {
+            for (int step = 0; step < 40 && distance <= limit; step++) {
                 List<String> signs = forward ? current.forwardPoints : current.backwardPoints;
-                if (!signs.isEmpty()) return signs;
+                if (!signs.isEmpty()) {
+                    double y = forward ? current.latB : current.latA;
+                    double x = forward ? current.lonB : current.lonA;
+                    double east = longitudeDelta(x, forward ? current.lonA : current.lonB) * Math.cos(Math.toRadians(y));
+                    double north = y - (forward ? current.latA : current.latB);
+                    double norm = Math.hypot(east, north);
+                    List<PointSignDisplay.Point> target = new ArrayList<>(signs.size());
+                    for (String code : signs) target.add(new PointSignDisplay.Point(code, y, x, east / norm, north / norm));
+                    return target;
+                }
                 if (exits == null) {
                     exits = new HashMap<>();
                     for (Segment s : segments) {

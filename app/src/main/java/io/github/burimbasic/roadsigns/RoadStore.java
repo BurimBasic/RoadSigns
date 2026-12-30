@@ -140,7 +140,13 @@ final class RoadStore extends SQLiteOpenHelper {
 
     List<RoadMatcher.Segment> nearby(double lat, double lon) {
         if (Math.abs(lat) >= 89.9) return Collections.emptyList();
-        double latRadius = 0.00057;
+        List<RoadMatcher.Segment> area = nearby(lat, lon, 0.00135);
+        if (area != null) return area;
+        area = nearby(lat, lon, 0.00057);
+        return area != null ? area : Collections.emptyList();
+    }
+
+    private List<RoadMatcher.Segment> nearby(double lat, double lon, double latRadius) {
         double lonRadius = latRadius / Math.cos(Math.toRadians(lat));
         String[] params = {Double.toString(lat - latRadius - 0.01),
                 Double.toString(lat + latRadius), Double.toString(lat - latRadius),
@@ -153,7 +159,7 @@ final class RoadStore extends SQLiteOpenHelper {
                 + " LIMIT " + (CANDIDATE_CAP + 1);
         try (Cursor rows = getReadableDatabase().rawQuery(query, params)) {
             while (rows.moveToNext()) {
-                if (result.size() == CANDIDATE_CAP) return Collections.emptyList();
+                if (result.size() == CANDIDATE_CAP) return null;
                 result.add(new RoadMatcher.Segment(rows.getDouble(0), rows.getDouble(1),
                         rows.getDouble(2), rows.getDouble(3), new RoadRules(rows.getInt(4), rows.getInt(6) == 1, rows.getInt(8), RoadRules.mappedSigns(rows.getString(10))),
                         new RoadRules(rows.getInt(5), rows.getInt(7) == 1, rows.getInt(9), RoadRules.mappedSigns(rows.getString(11))),

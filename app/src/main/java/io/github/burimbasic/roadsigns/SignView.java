@@ -4,6 +4,9 @@ import android.content.Context;
 import android.graphics.*;
 import android.os.SystemClock;
 import android.view.View;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 final class SignView extends View {
     static final int MIN_SIZE_PX = 36;
@@ -14,8 +17,17 @@ final class SignView extends View {
         return Math.max(MIN_SIZE_PX, Math.min(MAX_SIZE_PX, size));
     }
 
-    static int stripWidth(int size, int count) {
-        return size * count + gap(size) * (count - 1);
+    static int stripWidth(int size, List<String> signs, boolean showSpeed) {
+        int width = showSpeed ? size : 0;
+        for (String code : signs) {
+            if (width > 0) width += gap(size);
+            width += tileWidth(code, size);
+        }
+        return Math.max(1, width);
+    }
+
+    private static int tileWidth(String code, int size) {
+        return PointSignDisplay.namedTown(code) ? (size * 3 + 1) / 2 : size;
     }
 
     static int stripHeight(int size, boolean badgeSpace) {
@@ -36,7 +48,10 @@ final class SignView extends View {
     private final Typeface type = Typeface.create("sans-serif-condensed", Typeface.BOLD);
     private final RectF bounds = new RectF();
     private final SignArtwork artwork;
-    private java.util.List<String> signs = java.util.Collections.emptyList();
+    private List<String> signs = Collections.emptyList();
+    private List<Slide> tiles = Collections.emptyList();
+    private long stripChanged;
+    private int retainedWidth;
     private int size;
     private boolean preview;
     private int speed = -1;
@@ -60,9 +75,11 @@ final class SignView extends View {
         paint.setFilterBitmap(true);
     }
 
-    void showSigns(java.util.List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera,
+    boolean showSigns(List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera,
             LiveBadge.Weather weather, int traffic, boolean fromLeft) {
-        this.signs = signs;
+        boolean rearrange = this.size != size || this.fromLeft != fromLeft
+                || (this.speed >= 0) != (speed >= 0) || !this.signs.equals(signs);
+        if (rearrange) updateStrip(signs, size, speed >= 0, fromLeft);
         this.size = size;
         this.preview = preview;
         this.speed = speed;
@@ -81,6 +98,75 @@ final class SignView extends View {
         if (warning != this.warning) warningSince = SystemClock.uptimeMillis();
         this.warning = warning;
         invalidate();
+        return rearrange;
+    }
+
+    boolean hasTiles() {
+        return !signs.isEmpty() || (!tiles.isEmpty() && SystemClock.uptimeMillis() - stripChanged < PointSignDisplay.SLIDE_MS);
+    }
+
+    int transitionWidth(int proposedSize) {
+        int target = stripWidth(proposedSize, signs, speed >= 0);
+        return proposedSize == size && SystemClock.uptimeMillis() - stripChanged < PointSignDisplay.SLIDE_MS
+                ? Math.max(target, retainedWidth) : target;
+    }
+
+    private void updateStrip(List<String> target, int newSize, boolean showSpeed, boolean left) {
+        long now = SystemClock.uptimeMillis();
+        boolean sameSpace = size == newSize && fromLeft == left;
+        float phase = sameSpace ? stripPhase(now) : 1;
+        retainedWidth = sameSpace ? transitionWidth(newSize) : stripWidth(newSize, target, showSpeed);
+        List<Slide> next = new ArrayList<>();
+        float edge = showSpeed ? newSize + gap(newSize) : 0;
+        float neighbor = showSpeed ? newSize / 2f : 0;
+        for (String code : target) {
+            float center = edge + tileWidth(code, newSize) / 2f;
+            Slide existing = sameSpace ? slideFor(code) : null;
+            next.add(new Slide(code, existing == null ? neighbor : existing.position(phase), center,
+                    existing == null ? 0 : existing.reveal(phase), 1));
+            edge += tileWidth(code, newSize) + gap(newSize);
+            neighbor = center;
+        }
+        if (sameSpace) for (Slide previous : tiles) {
+            if (target.contains(previous.code) || previous.reveal(phase) <= 0) continue;
+            float anchor = showSpeed ? newSize / 2f : 0;
+            float position = previous.position(phase);
+            for (Slide remaining : next) {
+                if (remaining.to < position && remaining.to > anchor) anchor = remaining.to;
+            }
+            next.add(new Slide(previous.code, position, anchor, previous.reveal(phase), 0));
+        }
+        signs = new ArrayList<>(target);
+        tiles = next;
+        stripChanged = now;
+    }
+
+    private Slide slideFor(String code) {
+        for (Slide tile : tiles) if (tile.code.equals(code)) return tile;
+        return null;
+    }
+
+    private float stripPhase(long now) {
+        float t = Math.min(1f, (now - stripChanged) / (float) PointSignDisplay.SLIDE_MS);
+        return t * t * (3 - 2 * t);
+    }
+
+    private float screenX(float fromEdge) { return fromLeft ? fromEdge : getWidth() - fromEdge; }
+
+    private static final class Slide {
+        final String code;
+        final float from, to, start, end;
+
+        Slide(String code, float from, float to, float start, float end) {
+            this.code = code;
+            this.from = from;
+            this.to = to;
+            this.start = start;
+            this.end = end;
+        }
+
+        float position(float f) { return from + (to - from) * f; }
+        float reveal(float f) { return start + (end - start) * f; }
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -89,23 +175,37 @@ final class SignView extends View {
         if (radius <= 0) return;
         int top = badgeSpace ? badgeBand(size) : 0;
         numberY = top + size / 2f;
-        int slot = 0;
-        if (speed >= 0) {
-            float center = DriveDisplay.slotCenter(getWidth(), size, gap(size), slot++, fromLeft);
-            drawNumber(canvas, Integer.toString(speed), center, radius, Color.BLACK,
-                    warning == 2 ? 0xffc51a20 : Color.BLACK);
-            if (top > 0) badges.conditions(canvas, center, size, top, weather, traffic);
-        }
-        float limitCenter = DriveDisplay.slotCenter(getWidth(), size, gap(size), slot, fromLeft);
+        long now = SystemClock.uptimeMillis();
+        float fraction = stripPhase(now);
+        float speedCenter = screenX(size / 2f);
+        float nextCenter = (speed >= 0 ? size + gap(size) : 0) + size / 2f;
+        float limitCenter = screenX(nextCenter);
         long half = DriveDisplay.blinkHalfPeriod(warning);
-        long phase = half == 0 ? 0 : SystemClock.uptimeMillis() - warningSince;
+        long phase = half == 0 ? 0 : now - warningSince;
         boolean limitVisible = half == 0 || (phase / half % 2 == 0);
         boolean blinkingSign = false;
-        for (String sign : signs) {
-            float center = DriveDisplay.slotCenter(getWidth(), size, gap(size), slot++, fromLeft);
-            boolean limit = sign.startsWith("speed=");
-            if (!sign.isEmpty() && (!limit || limitVisible)) drawSign(canvas, sign, center, radius);
-            blinkingSign |= limit;
+        List<Slide> drawOrder = new ArrayList<>(tiles);
+        Collections.sort(drawOrder, (a, b) -> Float.compare(b.position(fraction), a.position(fraction)));
+        for (Slide tile : drawOrder) {
+            boolean limit = tile.code.startsWith("speed=");
+            float center = screenX(tile.position(fraction));
+            if (limit && tile.end > 0) { limitCenter = center; blinkingSign = true; }
+            float reveal = tile.reveal(fraction);
+            if (tile.code.isEmpty() || reveal <= 0 || limit && !limitVisible) continue;
+            float r = tileWidth(tile.code, size) / 2f - 1;
+            int saved = canvas.save();
+            canvas.clipRect(center - r * reveal, top, center + r * reveal, top + size);
+            drawSign(canvas, tile.code, center, r);
+            canvas.restoreToCount(saved);
+        }
+        if (speed >= 0) {
+            drawNumber(canvas, Integer.toString(speed), speedCenter, radius, Color.BLACK,
+                    warning == 2 ? 0xffc51a20 : Color.BLACK);
+            if (top > 0) badges.conditions(canvas, speedCenter, size, top, weather, traffic);
+        }
+        if (fraction < 1) postInvalidateOnAnimation();
+        else for (int i = tiles.size() - 1; i >= 0; i--) {
+            if (tiles.get(i).end == 0) tiles.remove(i);
         }
         if (camera != null && top > 0) drawCamera(canvas, limitCenter, top);
         if (blinkingSign && half != 0) postInvalidateDelayed(half - phase % half);
