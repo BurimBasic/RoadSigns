@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'io.github.burimbasic.roadsigns'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.burimbasic.roadsigns.standalone'
+        minSdk 19
+        targetSdk 28
+        versionCode 30
+        versionName '0.7.3-dev'
+    }
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+            universalApk true
+        }
+    }
+    packaging {
+        jniLibs {
+            // KitKat extracts JNI libraries during install.
+            useLegacyPackaging = true
+        }
+    }
+    lint {
+        // Sideload APK for Toyota; this build is not submitted to Google Play.
+        disable 'ExpiredTargetSdkVersion'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+
+dependencies {
+    // The newer Conscrypt Android releases require API 21.
+    implementation 'org.conscrypt:conscrypt-android:2.5.3'
+}

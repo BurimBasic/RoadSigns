@@ -1,0 +1,66 @@
+name: Android CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test matching
+        shell: bash
+        run: |
+          mkdir -p /tmp/roadsigns-test
+          javac -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{CameraApproach,RoadCameras,DriveDisplay,PointSignDisplay,NetworkState,LiveBadge,TrafficCities,SignMatcher,RoadMatcher,RoadTrace,RoadRules,RoadZones,MapTile,OsmLimits,MapTrust,OfflineGps,RoadLabels,SettlementAreas,StreetPlaqueLayout}.java tests/{CameraApproachTest,DriveDisplayTest,PointSignDisplayTest,NetworkStateTest,LiveBadgeTest,SignMatcherTest,RoadMatcherTest,RoadTraceTest,MapTileTest,MapTrustTest,OfflineGpsTest,RoadDiagnosticTest,StreetPlaqueLayoutTest}.java
+          java -cp /tmp/roadsigns-test SignMatcherTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.DriveDisplayTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.PointSignDisplayTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.LiveBadgeTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.NetworkStateTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.CameraApproachTest
+          java -cp /tmp/roadsigns-test RoadMatcherTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.RoadTraceTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTileTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.MapTrustTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.OfflineGpsTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.RoadDiagnosticTest
+          java -cp /tmp/roadsigns-test io.github.burimbasic.roadsigns.StreetPlaqueLayoutTest
+          python3 -m unittest discover -s tests
+      - name: Test large road cells with the legacy XML parser
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location https://repo.maven.apache.org/maven2/net/sf/kxml/kxml2/2.3.0/kxml2-2.3.0.jar -o /tmp/roadsigns-kxml2.jar
+          echo 'f264dd9f79a1fde10ce5ecc53221eff24be4c9331c830b7d52f2f08a7b633de2  /tmp/roadsigns-kxml2.jar' | sha256sum -c -
+          javac -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test -d /tmp/roadsigns-test app/src/main/java/io/github/burimbasic/roadsigns/{OverpassRoadParser,RoadsideSigns,TrafficXml,JunctionRestrictions}.java tests/{OverpassRoadParserTest,TrafficCityTest,RoadWarningsTest}.java
+          java -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test io.github.burimbasic.roadsigns.OverpassRoadParserTest
+          java -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test io.github.burimbasic.roadsigns.RoadWarningsTest
+          java -cp /tmp/roadsigns-kxml2.jar:/tmp/roadsigns-test io.github.burimbasic.roadsigns.TrafficCityTest app/src/main/res/raw/traffic_cities.tsv
+      - run: gradle --no-daemon :app:assembleDebug :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RoadSigns-debug
+          path: app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: RoadSigns-apksigner
+          path: ${{ env.ANDROID_HOME }}/build-tools/35.0.0/lib/apksigner.jar
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: RoadSigns-unsigned-release
+          path: app/build/outputs/apk/release/app-armeabi-v7a-release-unsigned.apk
+          if-no-files-found: error
