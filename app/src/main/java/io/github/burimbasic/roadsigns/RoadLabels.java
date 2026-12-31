@@ -69,6 +69,8 @@ final class RoadLabels {
 
     /** A change of street needs two consecutive fixes. Never carry a house number onto another street. */
     static final class Tracker {
+        private static final long STREET_HOLD_MS = 5_000;
+        private static final long HOUSE_HOLD_MS = 2_200;
         private Road candidate, shown;
         private String number = "";
         private long previousFix = -1, confirmedAt;
@@ -92,14 +94,14 @@ final class RoadLabels {
         }
 
         Plaque current(long now) {
-            return shown == null || now - confirmedAt > 3500 ? null
-                    : new Plaque(shown, now - confirmedAt <= 2200 ? number : "");
+            return shown == null || now - confirmedAt >= STREET_HOLD_MS ? null
+                    : new Plaque(shown, now - confirmedAt < HOUSE_HOLD_MS ? number : "");
         }
 
-        void reset() {
-            shown = candidate = null;
-            previousFix = -1;
-            number = "";
+        long nextChange(long now) {
+            if (shown == null || now - confirmedAt >= STREET_HOLD_MS) return Long.MAX_VALUE;
+            return !number.isEmpty() && now - confirmedAt < HOUSE_HOLD_MS
+                    ? confirmedAt + HOUSE_HOLD_MS : confirmedAt + STREET_HOLD_MS;
         }
     }
 

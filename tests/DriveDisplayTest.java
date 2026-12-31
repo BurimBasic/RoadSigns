@@ -5,7 +5,26 @@ public final class DriveDisplayTest {
         if (!condition) throw new AssertionError(meaning);
     }
 
+    private static void speedReadout() {
+        DriveDisplay.SpeedReadout speed = new DriveDisplay.SpeedReadout();
+        expect(speed.current(1_000) == -1, "The speed circle starts empty before the first measurement");
+        speed.observe(0, 1_000);
+        expect(speed.current(1_000) == 0, "A stationary GPS reading displays zero");
+        speed.observe(47.4, 2_000);
+        expect(speed.current(2_000) == 47 && speed.nextChange(2_000) == 4_000, "Start the two-second hold on a valid sample");
+        speed.observe(Double.NaN, 3_000);
+        speed.observe(164, 3_500);
+        speed.observe(32, 1_950);
+        speed.observe(47.4, 2_000);
+        expect(speed.current(3_999) == 47, "Missing, impossible, stale and repeated samples cannot move the deadline");
+        expect(speed.current(4_000) == -1 && speed.nextChange(4_000) == Long.MAX_VALUE,
+                "The circle becomes empty at exactly two seconds");
+        speed.observe(36, 4_010);
+        expect(speed.current(4_010) == 36 && speed.nextChange(4_010) == 6_010, "New speed is shown immediately");
+    }
+
     public static void main(String[] args) {
+        speedReadout();
         DriveDisplay state = new DriveDisplay();
         expect(!state.update(4.99, 0, false), "starts only at five");
         expect(state.update(5, 1_000, false), "starts at five");
@@ -25,7 +44,7 @@ public final class DriveDisplayTest {
         expect(state.update(1.7, 323_000, true), "GPS jitter at a fixed position starts parking grace");
         expect(!state.update(1.9, 443_000, true), "jitter does not keep signs visible past two minutes");
         expect(DriveDisplay.shownSpeed(160) == 160, "160 km/h is still valid");
-        expect(DriveDisplay.shownSpeed(160.1) == -1, "an outlier hides the speed slot");
+        expect(DriveDisplay.shownSpeed(160.1) == -1, "an outlier has no speed value");
         expect(DriveDisplay.shownSpeed(Double.NaN) == -1, "missing speed cannot appear as zero");
         expect(DriveDisplay.overspeed(161, 60, 5, 15) == 0, "an outlier never triggers blinking");
         expect(DriveDisplay.slotCenter(350, 80, 10, 0, true) == 40

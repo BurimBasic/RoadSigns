@@ -24,10 +24,46 @@ final class StreetPlaqueLayout {
         return needed;
     }
 
-    static StreetPlaqueLayout place(int signSize, int plaqueWidth, int windowWidth, boolean fromLeft) {
-        int width = Math.min(windowWidth, plaqueWidth);
-        int reserve = Math.min(width / 2, houseWidth(signSize));
-        return new StreetPlaqueLayout(fromLeft ? 0 : windowWidth - width, width, width - reserve);
+    static int windowHeight(int signSize, int badgeHeight) {
+        return badgeHeight + signSize + gap(signSize) + height(signSize);
+    }
+
+    static final class Window {
+        final boolean fromLeft;
+        final int left, width, signEdge, signWidth, plaqueLeft, plaqueWidth;
+
+        private Window(boolean fromLeft, int left, int width, int signEdge, int signWidth,
+                       int plaqueLeft, int plaqueWidth) {
+            this.fromLeft = fromLeft;
+            this.left = left;
+            this.width = width;
+            this.signEdge = signEdge;
+            this.signWidth = signWidth;
+            this.plaqueLeft = plaqueLeft;
+            this.plaqueWidth = plaqueWidth;
+        }
+
+        float signX(float fromEdge) { return signEdge + (fromLeft ? fromEdge : -fromEdge); }
+    }
+
+    static Window window(int screenWidth, int signWidth, int plaqueWidth, int horizontal) {
+        signWidth = Math.min(screenWidth, signWidth);
+        plaqueWidth = Math.min(screenWidth, plaqueWidth);
+        boolean fromLeft = horizontal < 50;
+        int signsLeft = (screenWidth - signWidth) * horizontal / 100;
+        int edge = fromLeft ? signsLeft : signsLeft + signWidth;
+        // Size the window around both rows while anchoring the signs independently of the plaque.
+        int wanted = fromLeft ? edge : edge - plaqueWidth;
+        int plaqueLeft = Math.max(0, Math.min(screenWidth - plaqueWidth, wanted));
+        int left = Math.min(signsLeft, plaqueLeft);
+        int right = Math.max(signsLeft + signWidth, plaqueLeft + plaqueWidth);
+        return new Window(fromLeft, left, right - left, edge - left, signWidth,
+                plaqueLeft - left, plaqueWidth);
+    }
+
+    static StreetPlaqueLayout place(int signSize, Window window) {
+        int reserve = Math.min(window.plaqueWidth / 2, houseWidth(signSize));
+        return new StreetPlaqueLayout(window.plaqueLeft, window.plaqueWidth, window.plaqueWidth - reserve);
     }
 
     float streetCenter() { return left + streetWidth / 2f; }

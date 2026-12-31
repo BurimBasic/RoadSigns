@@ -37,6 +37,27 @@ final class DriveDisplay {
         return validSpeed(speedKmh) ? (int) Math.round(speedKmh) : -1;
     }
 
+    /** Display-only grace period. GPS and movement decisions use the live sample. */
+    static final class SpeedReadout {
+        private static final long HOLD_MS = 2_000;
+        private long measuredAt = -1;
+        private int speed = -1;
+
+        void observe(double kmh, long fixTime) {
+            if (fixTime <= measuredAt || !validSpeed(kmh)) return;
+            measuredAt = fixTime;
+            speed = shownSpeed(kmh);
+        }
+
+        int current(long now) {
+            return measuredAt >= 0 && now >= measuredAt && now - measuredAt < HOLD_MS ? speed : -1;
+        }
+
+        long nextChange(long now) {
+            return current(now) >= 0 ? measuredAt + HOLD_MS : Long.MAX_VALUE;
+        }
+    }
+
     static int first(int value) {
         return Math.max(0, Math.min(MAX_THRESHOLD - 1, value));
     }

@@ -30,8 +30,8 @@ final class SignView extends View {
         return PointSignDisplay.namedTown(code) ? (size * 3 + 1) / 2 : size;
     }
 
-    static int stripHeight(int size, boolean badgeSpace, boolean plaque) {
-        return size + (badgeSpace ? badgeBand(size) : 0) + (plaque ? StreetPlaqueLayout.height(size) + gap(size) : 0);
+    static int stripHeight(int size, boolean badgeSpace) {
+        return StreetPlaqueLayout.windowHeight(size, badgeSpace ? badgeBand(size) : 0);
     }
 
     // Window sizing and plaque drawing both run on the overlay's main thread.
@@ -71,7 +71,8 @@ final class SignView extends View {
     private boolean badgeSpace;
     private String camera;
     private boolean cameraWanted, toll;
-    private boolean fromLeft;
+    private boolean fromLeft, showSpeed;
+    private StreetPlaqueLayout.Window geometry;
     private float cameraStart;
     private long cameraChanged;
     private static final long CAMERA_SLIDE_MS = 320;
@@ -79,7 +80,7 @@ final class SignView extends View {
     private final BadgePainter badges = new BadgePainter();
     private LiveBadge.Weather weather;
     private LiveBadge.ConnectionIcon connection = LiveBadge.ConnectionIcon.HIDDEN;
-    private int traffic, wifiLevel, plaqueWidth;
+    private int traffic, wifiLevel;
     private long warningSince;
     private RoadLabels.Plaque plaque;
 
@@ -89,19 +90,21 @@ final class SignView extends View {
         paint.setFilterBitmap(true);
     }
 
-    boolean showSigns(List<String> signs, int size, boolean preview, int speed, int warning, boolean badgeSpace, String camera, boolean toll,
-            LiveBadge.Weather weather, LiveBadge.ConnectionIcon connection, int traffic, int wifiLevel,
-            boolean fromLeft, RoadLabels.Plaque plaque, int plaqueWidth) {
+    boolean showSigns(List<String> signs, int size, boolean preview, boolean showSpeed, int speed,
+            int warning, boolean badgeSpace, String camera, boolean toll, LiveBadge.Weather weather,
+            LiveBadge.ConnectionIcon connection, int traffic, int wifiLevel, RoadLabels.Plaque plaque,
+            StreetPlaqueLayout.Window geometry) {
         this.plaque = plaque;
-        this.plaqueWidth = plaqueWidth;
-        boolean rearrange = this.size != size || this.fromLeft != fromLeft
-                || (this.speed >= 0) != (speed >= 0) || !this.signs.equals(signs);
-        if (rearrange) updateStrip(signs, size, speed >= 0, fromLeft);
+        this.geometry = geometry;
+        boolean rearrange = this.size != size || this.fromLeft != geometry.fromLeft
+                || this.showSpeed != showSpeed || !this.signs.equals(signs);
+        if (rearrange) updateStrip(signs, size, showSpeed, geometry.fromLeft);
         this.size = size;
         this.preview = preview;
         this.speed = speed;
+        this.showSpeed = showSpeed;
         this.badgeSpace = badgeSpace;
-        this.fromLeft = fromLeft;
+        this.fromLeft = geometry.fromLeft;
         this.toll = toll;
         boolean wanted = camera != null;
         if (wanted != cameraWanted) {
@@ -126,7 +129,7 @@ final class SignView extends View {
     }
 
     int transitionWidth(int proposedSize) {
-        int target = stripWidth(proposedSize, signs, speed >= 0);
+        int target = stripWidth(proposedSize, signs, showSpeed);
         return proposedSize == size && SystemClock.uptimeMillis() - stripChanged < PointSignDisplay.SLIDE_MS
                 ? Math.max(target, retainedWidth) : target;
     }
@@ -171,7 +174,7 @@ final class SignView extends View {
         return t * t * (3 - 2 * t);
     }
 
-    private float screenX(float fromEdge) { return fromLeft ? fromEdge : getWidth() - fromEdge; }
+    private float screenX(float fromEdge) { return geometry.signX(fromEdge); }
 
     private static final class Slide {
         final String code;
@@ -198,7 +201,7 @@ final class SignView extends View {
         long now = SystemClock.uptimeMillis();
         float fraction = stripPhase(now);
         float speedCenter = screenX(size / 2f);
-        float nextCenter = (speed >= 0 ? size + gap(size) : 0) + size / 2f;
+        float nextCenter = (showSpeed ? size + gap(size) : 0) + size / 2f;
         float limitCenter = screenX(nextCenter);
         long half = DriveDisplay.blinkHalfPeriod(warning);
         long phase = half == 0 ? 0 : now - warningSince;
@@ -223,8 +226,9 @@ final class SignView extends View {
             drawSign(canvas, tile.code, center, r);
             canvas.restoreToCount(saved);
         }
-        if (speed >= 0) {
-            drawNumber(canvas, Integer.toString(speed), speedCenter, radius, Color.BLACK,
+        if (showSpeed) {
+            if (speed < 0) ring(canvas, speedCenter, radius, Color.BLACK);
+            else drawNumber(canvas, Integer.toString(speed), speedCenter, radius, Color.BLACK,
                     warning == 2 ? 0xffc51a20 : Color.BLACK);
             if (top > 0) badges.conditions(canvas, speedCenter, size, top, weather, connection, traffic, wifiLevel);
         }
@@ -247,7 +251,7 @@ final class SignView extends View {
             paint.setColor(0xfff5dd9f);
             float labelHeight = Math.max(8, size * .15f);
             float labelWidth = labelHeight * 3.1f;
-            float mid = getWidth() / 2f;
+            float mid = screenX(geometry.signWidth / 2f);
             canvas.drawRect(mid - labelWidth / 2, top + size - labelHeight,
                     mid + labelWidth / 2, top + size, paint);
             drawText(canvas, "TEST", mid, top + size - labelHeight / 2, labelHeight * .82f);
@@ -255,7 +259,7 @@ final class SignView extends View {
     }
 
     private void drawRoadPlaque(Canvas canvas, float top) {
-        StreetPlaqueLayout plate = StreetPlaqueLayout.place(size, plaqueWidth, getWidth(), fromLeft);
+        StreetPlaqueLayout plate = StreetPlaqueLayout.place(size, geometry);
         float height = StreetPlaqueLayout.height(size);
         int border = plaque.road.route() ? Color.WHITE : 0xff24313b;
         int fill = plaque.road.motorway() ? 0xff197044 : plaque.road.route() ? 0xff1a4b83 : Color.WHITE;
